@@ -1,135 +1,94 @@
 import { RetroAudio } from "./audio";
+import { InteriorScene } from "./interior";
+import { TILE_SIZE } from "./maps";
+import { findPath } from "./path";
+import { loadSave, SaveData, writeSave } from "./save";
+import { drawPlayer, drawRelicIcon } from "./sprites";
+import { TempleScene } from "./temple";
+import { RELIC_IDS } from "./temple-map";
+import { TokyoScene } from "./tokyo";
+import { TOKYO_SPAWN } from "./tokyo-map";
+import { drawMinimap, View } from "./tokyo-world";
 import {
-  createBoulderTrap,
-  createTempleGates,
-  createTempleIdols,
-  createTempleSpikes,
-  createTempleSwitches,
-  createTempleTorches,
-  createTokyoCars,
-  createTokyoNpcs,
-  isTokyoTileSolid,
-  TEMPLE_COLS,
-  TEMPLE_GRID,
-  TEMPLE_ROWS,
-  TEMPLE_START,
-  TEMPLE_WORMHOLE,
-  TILE_SIZE,
-  TOKYO_BUILDINGS,
-  TOKYO_COLS,
-  TOKYO_PROPS,
-  TOKYO_ROWS,
-  TOKYO_SPAWN,
-  VENDING_DRINKS,
-} from "./maps";
-import {
-  drawBoulder,
-  drawGate,
-  drawIdol,
-  drawPlayer,
-  drawSpikeTile,
-  drawSwitchPlate,
-  drawTempleFloor,
-  drawTempleWall,
-  drawTokyoBuilding,
-  drawTokyoCar,
-  drawTokyoGround,
-  drawTokyoNeonBloom,
-  drawTokyoNpc,
-  drawTokyoProp,
-  drawTokyoSkyline,
-  drawTorchSconce,
-  drawWormhole,
-} from "./sprites";
-import {
-  BoulderTrap,
+  BuildingIcon,
+  DialogPayload,
   Direction,
   FloatingPop,
   GameCallbacks,
-  GateTile,
-  Idol,
   Particle,
   PlayerState,
-  RainDrop,
-  SakuraPetal,
   SceneId,
-  SpikeTile,
-  SwitchPlate,
-  TokyoBuilding,
-  TokyoCar,
-  TokyoNpc,
-  TokyoProp,
-  TorchSconce,
 } from "./types";
 
-const PLAYER_SPEED = 132;
+const TEMPLE_SPEED = 132;
+const CITY_SPEED = 180;
 const PLAYER_RADIUS = 10;
-const FOG_REVEAL_RADIUS = 108;
+const DASH_TIME = 0.17;
+const DASH_SPEED = 400;
+const DASH_COOLDOWN = 0.65;
+const WARP_TIME = 2.4;
+const DEATH_TIME = 0.7;
+const FADE_TIME = 0.32;
+
+const MOVE_KEYS = ["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"];
 
 export class PixelGameEngine {
+  public audio = new RetroAudio();
+  public player: PlayerState;
+  public save: SaveData;
+  public scene: SceneId = "title";
+  public time = 0;
+
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private fogCanvas: HTMLCanvasElement;
-  private fogCtx: CanvasRenderingContext2D;
   private callbacks: GameCallbacks;
-  public audio: RetroAudio;
+  private temple: TempleScene;
+  private tokyo: TokyoScene;
+  private interior: InteriorScene;
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
-  private time = 0;
-  private scene: SceneId = "temple";
   private paused = false;
-  private hasMovedOnce = false;
+  private calm = false;
 
-  // Camera + responsive pixel zoom
+  // Camera
+  private dpr = 1;
+  private zoom = 2;
   private camX = 0;
   private camY = 0;
-  private zoom = 1.6;
+  private focus: { x: number; y: number; time: number } | null = null;
   private shakeTime = 0;
-  private shakeIntensity = 0;
+  private shakePower = 0;
 
   // Input
   private keys: Record<string, boolean> = {};
-  private virtualDir: Direction | null = null;
+  private stick = { x: 0, y: 0 };
 
-  // Player
-  private player: PlayerState;
-  private checkpointX: number;
-  private checkpointY: number;
+  // Moments
+  private freezeTime = 0;
+  private deathTime = 0;
+  private onDeath: (() => void) | null = null;
+  private fade = 0;
+  private fadeDir = 0;
+  private onFade: (() => void) | null = null;
 
-  // Temple state
-  private idols: Idol[] = [];
-  private switches: SwitchPlate[] = [];
-  private gates: GateTile[] = [];
-  private spikes: SpikeTile[] = [];
-  private torches: TorchSconce[] = [];
-  private boulder: BoulderTrap;
-
-  // Wormhole cutscene state (zero timeline/years!)
+  // Wormhole
   private warpTimer = 0;
-  private warpDuration = 2.4;
   private warpTarget: "tokyo" | "temple" = "tokyo";
-  private warpStars: Array<{
-    angle: number;
-    dist: number;
-    speed: number;
-    color: string;
-  }> = [];
+  private warpStars: Array<{ angle: number; dist: number; speed: number; color: string }> = [];
 
-  // Tokyo state
-  private npcs: TokyoNpc[] = [];
-  private cars: TokyoCar[] = [];
-  private trainX = -120;
-  private sakura: SakuraPetal[] = [];
-  private rain: RainDrop[] = [];
+  // Effects
   private particles: Particle[] = [];
   private pops: FloatingPop[] = [];
-  private nearbyBuilding: TokyoBuilding | null = null;
-  private nearbyProp: TokyoProp | null = null;
-  private nearbyPet: TokyoNpc | null = null;
+  private trail: Array<{ x: number; y: number; life: number; facing: Direction }> = [];
 
-  // HUD throttle
-  private hudTimer = 0;
+  // Run + HUD
+  private runTime = 0;
+  private runResult: { time: number; record: boolean } | null = null;
+  private doorstep = { x: 0, y: 0 };
+  private bannerText = "";
+  private bannerSub = "";
+  private bannerTime = 0;
   private lastHudKey = "";
 
   constructor(canvas: HTMLCanvasElement, callbacks: GameCallbacks) {
@@ -138,235 +97,30 @@ export class PixelGameEngine {
     if (!ctx) throw new Error("Could not initialize 2D canvas context");
     this.ctx = ctx;
     this.callbacks = callbacks;
-    this.audio = new RetroAudio();
-
-    // Persistent world-space fog-of-war mask for the Temple Maze
-    this.fogCanvas = document.createElement("canvas");
-    this.fogCanvas.width = TEMPLE_COLS * TILE_SIZE;
-    this.fogCanvas.height = TEMPLE_ROWS * TILE_SIZE;
-    const fctx = this.fogCanvas.getContext("2d");
-    if (!fctx) throw new Error("Could not initialize fog canvas");
-    this.fogCtx = fctx;
-
-    this.checkpointX = TEMPLE_START.tx * TILE_SIZE + TILE_SIZE / 2;
-    this.checkpointY = TEMPLE_START.ty * TILE_SIZE + TILE_SIZE / 2;
+    this.save = loadSave();
+    this.calm = Boolean(
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
     this.player = {
-      x: this.checkpointX,
-      y: this.checkpointY,
-      facing: "right",
+      x: 0,
+      y: 0,
+      facing: "up",
       walkFrame: 0,
       walkTimer: 0,
       moving: false,
       invulnTimer: 0,
-      targetX: null,
-      targetY: null,
+      path: [],
+      dashTimer: 0,
+      dashCooldown: 0,
+      dashX: 0,
+      dashY: 0,
     };
+    this.temple = new TempleScene(this);
+    this.tokyo = new TokyoScene(this);
+    this.interior = new InteriorScene(this);
+    this.placePlayer(TOKYO_SPAWN.tx * TILE_SIZE + 16, TOKYO_SPAWN.ty * TILE_SIZE + 10, "up");
 
-    this.boulder = createBoulderTrap();
-    this.resetTemple();
-    this.initTokyo();
-    this.initWarpStars();
-
-    this.handleKeyDown = this.handleKeyDown.bind(this);
-    this.handleKeyUp = this.handleKeyUp.bind(this);
-    this.handlePointerDown = this.handlePointerDown.bind(this);
-    this.loop = this.loop.bind(this);
-  }
-
-  public start(): void {
-    window.addEventListener("keydown", this.handleKeyDown);
-    window.addEventListener("keyup", this.handleKeyUp);
-    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
-    this.lastTimestamp = performance.now();
-    this.snapCamera();
-    this.emitHud(true);
-    this.rafId = requestAnimationFrame(this.loop);
-  }
-
-  public destroy(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    window.removeEventListener("keydown", this.handleKeyDown);
-    window.removeEventListener("keyup", this.handleKeyUp);
-    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
-    this.audio.destroy();
-  }
-
-  public resize(width: number, height: number): void {
-    this.canvas.width = Math.max(320, Math.floor(width));
-    this.canvas.height = Math.max(240, Math.floor(height));
-    this.ctx.imageSmoothingEnabled = false;
-    this.recomputeZoom();
-    this.snapCamera();
-  }
-
-  private recomputeZoom(): void {
-    const { w, h } = this.getWorldSize();
-    // Ensure the pixel world fills the viewport cleanly with rich zoomed detail
-    const coverScale = Math.max(this.canvas.width / w, this.canvas.height / h);
-    const minDetailScale = this.canvas.width < 640 ? 1.25 : 1.55;
-    this.zoom = Math.max(coverScale, minDetailScale);
-  }
-
-  public setPaused(paused: boolean): void {
-    this.paused = paused;
-    if (paused) {
-      this.keys = {};
-      this.virtualDir = null;
-      this.player.targetX = null;
-      this.player.targetY = null;
-    }
-  }
-
-  public setVirtualDirection(dir: Direction | null): void {
-    this.audio.unlock();
-    this.virtualDir = dir;
-    if (dir) {
-      this.hasMovedOnce = true;
-      this.player.targetX = null;
-      this.player.targetY = null;
-    }
-  }
-
-  public triggerInteract(): void {
-    this.audio.unlock();
-    if (this.paused || this.scene !== "tokyo") return;
-
-    if (this.nearbyBuilding) {
-      this.audio.playInteract();
-      const b = this.nearbyBuilding;
-      let text = b.flavorText;
-      if (b.isEasterEgg) {
-        const found = this.idols.filter((i) => i.collected).length;
-        if (found > 0) {
-          text += `\n\n★ Temple Relics: ${found}/${this.idols.length}`;
-        }
-      }
-      this.callbacks.onDialogOpen({
-        title: b.title,
-        badge: b.subtitle,
-        text,
-        accentColor: b.neonColor,
-        linkUrl: b.linkUrl,
-        linkLabel: b.linkLabel,
-        icon: b.icon,
-      });
-      return;
-    }
-
-    if (this.nearbyProp) {
-      if (this.nearbyProp.type === "vending") {
-        this.audio.playVending();
-        const drink =
-          VENDING_DRINKS[Math.floor(Math.random() * VENDING_DRINKS.length)];
-        const px = this.nearbyProp.tx * TILE_SIZE + 16;
-        const py = this.nearbyProp.ty * TILE_SIZE;
-        this.spawnBurst(px, py + 12, "#facc15", 12);
-        this.spawnPop(px, py - 4, drink, "#fde047");
-      } else if (this.nearbyProp.type === "portal") {
-        this.startWormhole("temple");
-      }
-      return;
-    }
-
-    if (this.nearbyPet) {
-      this.audio.playBark();
-      this.nearbyPet.heartTimer = 2.0;
-      this.spawnBurst(this.nearbyPet.x, this.nearbyPet.y - 8, "#fb7185", 8);
-      this.spawnPop(
-        this.nearbyPet.x,
-        this.nearbyPet.y - 18,
-        this.nearbyPet.type === "cat" ? "NYA ♥" : "WAN ♥",
-        "#fb7185"
-      );
-    }
-  }
-
-  public warpToTokyoNow(): void {
-    this.audio.unlock();
-    if (this.scene === "tokyo" || this.scene === "wormhole") return;
-    this.startWormhole("tokyo");
-  }
-
-  public replayTempleNow(): void {
-    this.audio.unlock();
-    if (this.scene === "wormhole") return;
-    this.resetTemple();
-    this.startWormhole("temple");
-  }
-
-  private resetFogOfWar(): void {
-    this.fogCtx.globalCompositeOperation = "source-over";
-    this.fogCtx.fillStyle = "#040305";
-    this.fogCtx.fillRect(0, 0, this.fogCanvas.width, this.fogCanvas.height);
-    // Reveal initial torchlight circle right where the explorer spawns
-    this.revealFogAt(this.checkpointX, this.checkpointY, FOG_REVEAL_RADIUS);
-  }
-
-  private revealFogAt(wx: number, wy: number, radius: number): void {
-    const fctx = this.fogCtx;
-    fctx.save();
-    fctx.globalCompositeOperation = "destination-out";
-    const grad = fctx.createRadialGradient(wx, wy, radius * 0.42, wx, wy, radius);
-    grad.addColorStop(0, "rgba(0,0,0,1)");
-    grad.addColorStop(0.75, "rgba(0,0,0,0.85)");
-    grad.addColorStop(1, "rgba(0,0,0,0)");
-    fctx.fillStyle = grad;
-    fctx.beginPath();
-    fctx.arc(wx, wy, radius, 0, Math.PI * 2);
-    fctx.fill();
-    fctx.restore();
-  }
-
-  private resetTemple(): void {
-    this.idols = createTempleIdols();
-    this.switches = createTempleSwitches();
-    this.gates = createTempleGates();
-    this.spikes = createTempleSpikes();
-    this.torches = createTempleTorches();
-    this.boulder = createBoulderTrap();
-    this.checkpointX = TEMPLE_START.tx * TILE_SIZE + TILE_SIZE / 2;
-    this.checkpointY = TEMPLE_START.ty * TILE_SIZE + TILE_SIZE / 2;
-    this.player.x = this.checkpointX;
-    this.player.y = this.checkpointY;
-    this.player.facing = "right";
-    this.player.targetX = null;
-    this.player.targetY = null;
-    this.resetFogOfWar();
-  }
-
-  private initTokyo(): void {
-    this.npcs = createTokyoNpcs();
-    this.cars = createTokyoCars();
-    this.sakura = [];
-    for (let i = 0; i < 42; i++) {
-      this.sakura.push({
-        x: Math.random() * TOKYO_COLS * TILE_SIZE,
-        y: Math.random() * TOKYO_ROWS * TILE_SIZE,
-        vx: -14 - Math.random() * 14,
-        vy: 14 + Math.random() * 16,
-        swayPhase: Math.random() * Math.PI * 2,
-        size: Math.random() > 0.5 ? 3 : 2,
-        alpha: 0.55 + Math.random() * 0.4,
-      });
-    }
-    this.rain = [];
-    for (let i = 0; i < 55; i++) {
-      this.rain.push({
-        x: Math.random() * TOKYO_COLS * TILE_SIZE,
-        y: Math.random() * TOKYO_ROWS * TILE_SIZE,
-        speed: 220 + Math.random() * 110,
-        len: 7 + Math.random() * 7,
-        alpha: 0.12 + Math.random() * 0.14,
-      });
-    }
-  }
-
-  private initWarpStars(): void {
     const colors = ["#22d3ee", "#f472b6", "#fde047", "#ffffff", "#a855f7"];
-    this.warpStars = [];
     for (let i = 0; i < 110; i++) {
       this.warpStars.push({
         angle: Math.random() * Math.PI * 2,
@@ -375,76 +129,341 @@ export class PixelGameEngine {
         color: colors[i % colors.length],
       });
     }
+
+    this.handleKeyDown = this.handleKeyDown.bind(this);
+    this.handleKeyUp = this.handleKeyUp.bind(this);
+    this.handlePointerDown = this.handlePointerDown.bind(this);
+    this.handleBlur = this.handleBlur.bind(this);
+    this.handleVisibility = this.handleVisibility.bind(this);
+    this.loop = this.loop.bind(this);
+  }
+
+  // ==================== LIFECYCLE ====================
+
+  public start(): void {
+    window.addEventListener("keydown", this.handleKeyDown);
+    window.addEventListener("keyup", this.handleKeyUp);
+    window.addEventListener("blur", this.handleBlur);
+    document.addEventListener("visibilitychange", this.handleVisibility);
+    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
+    this.lastTimestamp = performance.now();
+    this.snapCamera();
+    this.emitHud();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  public destroy(): void {
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    window.removeEventListener("keydown", this.handleKeyDown);
+    window.removeEventListener("keyup", this.handleKeyUp);
+    window.removeEventListener("blur", this.handleBlur);
+    document.removeEventListener("visibilitychange", this.handleVisibility);
+    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
+    this.audio.destroy();
+  }
+
+  public resize(width: number, height: number, dpr: number): void {
+    this.dpr = Math.max(1, Math.min(3, dpr || 1));
+    this.canvas.width = Math.max(320, Math.floor(width * this.dpr));
+    this.canvas.height = Math.max(240, Math.floor(height * this.dpr));
+    // Whole-number zoom keeps every art pixel the same size on screen
+    const portrait = this.canvas.height > this.canvas.width;
+    const fit = Math.min(this.canvas.width / (portrait ? 304 : 640), this.canvas.height / 368);
+    this.zoom = Math.max(1, Math.round(fit));
+    this.snapCamera();
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) this.releaseInput();
+  }
+
+  // ==================== SCENE FLOW ====================
+
+  /** Leave the title screen and drop into the temple. */
+  public beginGame(): void {
+    this.audio.unlock();
+    if (this.scene !== "title" || this.fadeDir !== 0) return;
+    this.audio.playInteract();
+    this.fadeTo(() => this.openTemple());
+  }
+
+  public warpToTokyoNow(): void {
+    this.audio.unlock();
+    if (this.scene === "title") this.scene = "temple";
+    if (this.scene !== "temple" || this.fadeDir !== 0) return;
+    this.runResult = null;
+    this.startWormhole("tokyo");
+  }
+
+  public replayTempleNow(): void {
+    this.audio.unlock();
+    if (this.scene !== "tokyo" && this.scene !== "interior") return;
+    this.startWormhole("temple");
+  }
+
+  public finishRun(): void {
+    const record = this.save.best === null || this.runTime < this.save.best;
+    if (record) {
+      this.save.best = this.runTime;
+      writeSave(this.save);
+    }
+    this.runResult = { time: this.runTime, record };
+    this.startWormhole("tokyo");
+  }
+
+  public enterInterior(id: BuildingIcon): void {
+    if (this.scene !== "tokyo") return;
+    this.doorstep = { x: this.player.x, y: this.player.y };
+    this.fadeTo(() => {
+      this.scene = "interior";
+      this.interior.enter(id);
+      this.snapCamera();
+    });
+  }
+
+  public leaveInterior(): void {
+    this.fadeTo(() => {
+      this.scene = "tokyo";
+      this.placePlayer(this.doorstep.x, this.doorstep.y, "down");
+      this.snapCamera();
+    });
+  }
+
+  private openTemple(): void {
+    this.scene = "temple";
+    this.runTime = 0;
+    this.audio.setScene("temple");
+    this.temple.startRun();
+    this.snapCamera();
   }
 
   private startWormhole(target: "tokyo" | "temple"): void {
     this.scene = "wormhole";
     this.warpTarget = target;
     this.warpTimer = 0;
-    this.player.targetX = null;
-    this.player.targetY = null;
-    this.shakeTime = 0.45;
-    this.shakeIntensity = 5;
+    this.focus = null;
+    this.deathTime = 0;
+    this.player.path = [];
+    this.particles = [];
+    this.pops = [];
+    this.bannerTime = 0;
     this.audio.setScene("wormhole");
     this.audio.playWarp();
-    this.emitHud(true);
   }
 
   private finishWormhole(): void {
-    if (this.warpTarget === "tokyo") {
-      this.scene = "tokyo";
-      this.player.x = TOKYO_SPAWN.tx * TILE_SIZE + TILE_SIZE / 2;
-      this.player.y = TOKYO_SPAWN.ty * TILE_SIZE + TILE_SIZE / 2;
-      this.player.facing = "down";
-      this.recomputeZoom();
-      this.snapCamera();
-      this.spawnBurst(this.player.x, this.player.y, "#22d3ee", 30);
-      this.spawnBurst(this.player.x, this.player.y, "#f472b6", 24);
-      this.audio.playTokyoArrive();
-      this.audio.setScene("tokyo");
-    } else {
-      this.scene = "temple";
-      this.resetTemple();
-      this.recomputeZoom();
-      this.snapCamera();
-      this.spawnBurst(this.player.x, this.player.y, "#fde047", 20);
-      this.audio.setScene("temple");
+    if (this.warpTarget === "temple") {
+      this.openTemple();
+      return;
     }
-    this.emitHud(true);
+    this.scene = "tokyo";
+    this.placePlayer(TOKYO_SPAWN.tx * TILE_SIZE + 16, TOKYO_SPAWN.ty * TILE_SIZE + 16, "up");
+    this.snapCamera();
+    this.spawnBurst(this.player.x, this.player.y, "#22d3ee", 26);
+    this.spawnBurst(this.player.x, this.player.y, "#f472b6", 22);
+    this.audio.playTokyoArrive();
+    this.audio.setScene("tokyo");
+    if (this.runResult) {
+      const { time, record } = this.runResult;
+      const m = Math.floor(time / 60);
+      const s = Math.floor(time % 60);
+      this.banner(
+        record ? "NEW BEST TIME" : "TEMPLE CLEARED",
+        `${m}:${s < 10 ? "0" : ""}${s}  -  ${this.temple.relics.length}/${RELIC_IDS.length} relics`
+      );
+      this.runResult = null;
+    } else {
+      this.banner("TOKYO BAY", "Follow the colored dots on the map");
+    }
+  }
+
+  // ==================== SERVICES FOR SCENES ====================
+
+  public placePlayer(x: number, y: number, facing: Direction): void {
+    this.player.x = x;
+    this.player.y = y;
+    this.player.facing = facing;
+    this.player.path = [];
+    this.player.dashTimer = 0;
+    this.trail = [];
+  }
+
+  public banner(title: string, sub: string): void {
+    this.bannerText = title;
+    this.bannerSub = sub;
+    this.bannerTime = 4;
+  }
+
+  public openDialog(dialog: DialogPayload): void {
+    this.callbacks.onDialogOpen(dialog);
+  }
+
+  public freeze(seconds: number): void {
+    this.freezeTime = seconds;
+  }
+
+  public shake(seconds: number, power: number): void {
+    this.shakeTime = seconds;
+    this.shakePower = this.calm ? 0 : power;
+  }
+
+  public lookAt(x: number, y: number, seconds: number): void {
+    this.focus = { x, y, time: seconds };
+    this.player.path = [];
+  }
+
+  public fadeTo(then: () => void): void {
+    if (this.fadeDir !== 0) return;
+    this.fadeDir = 1;
+    this.onFade = then;
+  }
+
+  public isDying(): boolean {
+    return this.deathTime > 0;
+  }
+
+  public killPlayer(respawn: () => void): void {
+    if (this.isDying()) return;
+    this.deathTime = DEATH_TIME;
+    this.onDeath = respawn;
+    this.player.path = [];
+    this.freeze(0.09);
+    this.shake(0.35, 6);
+    this.audio.playBump();
+    this.spawnBurst(this.player.x, this.player.y, "#ffd98a", 22);
+    this.spawnBurst(this.player.x, this.player.y, "#ff5d5d", 14);
+  }
+
+  public keepRelic(id: string): void {
+    if (this.save.relics.includes(id)) return;
+    this.save.relics.push(id);
+    writeSave(this.save);
+  }
+
+  public keepCat(): void {
+    this.save.catHome = true;
+    writeSave(this.save);
+  }
+
+  public viewWidth(): number {
+    return this.canvas.width / this.zoom;
+  }
+
+  public spawnBurst(x: number, y: number, color: string, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = 25 + Math.random() * 95;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        life: 0.4 + Math.random() * 0.4,
+        maxLife: 0.8,
+        color,
+        size: Math.random() > 0.4 ? 4 : 2,
+      });
+    }
+  }
+
+  public spawnDust(x: number, y: number): void {
+    this.particles.push({
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 24,
+      vy: 6 + Math.random() * 26,
+      life: 0.45,
+      maxLife: 0.45,
+      color: "#c9ab8e",
+      size: 3,
+    });
+  }
+
+  public spawnPop(x: number, y: number, text: string, color: string): void {
+    this.pops.push({ x, y, text, color, life: 1.7, maxLife: 1.7 });
+  }
+
+  // ==================== INPUT ====================
+
+  /** Analog stick, each axis -1..1. */
+  public setStick(x: number, y: number): void {
+    this.audio.unlock();
+    this.stick = { x, y };
+    if (x !== 0 || y !== 0) this.player.path = [];
+  }
+
+  /** The one action button: interact when something is close, dash otherwise. */
+  public act(): void {
+    this.audio.unlock();
+    if (this.paused || this.fadeDir !== 0) return;
+    if (this.scene === "tokyo" && this.tokyo.hasNearby()) this.tokyo.interact();
+    else if (this.scene === "interior" && this.interior.hasNearby()) this.interior.interact();
+    else this.dash();
+  }
+
+  public dash(): void {
+    const p = this.player;
+    if (this.scene !== "temple" && this.scene !== "tokyo") return;
+    if (this.paused || p.dashCooldown > 0 || !this.canControl()) return;
+    let { x, y } = this.moveInput();
+    if (x === 0 && y === 0) {
+      x = p.facing === "left" ? -1 : p.facing === "right" ? 1 : 0;
+      y = p.facing === "up" ? -1 : p.facing === "down" ? 1 : 0;
+    }
+    const len = Math.hypot(x, y);
+    p.dashX = x / len;
+    p.dashY = y / len;
+    p.dashTimer = DASH_TIME;
+    p.dashCooldown = DASH_COOLDOWN;
+    p.path = [];
+    this.audio.playDash();
+  }
+
+  private canControl(): boolean {
+    return (
+      !this.focus &&
+      !this.isDying() &&
+      this.fadeDir === 0 &&
+      !(this.scene === "tokyo" && this.tokyo.inScope())
+    );
+  }
+
+  private releaseInput(): void {
+    this.keys = {};
+    this.stick = { x: 0, y: 0 };
+    this.player.path = [];
+  }
+
+  private handleBlur(): void {
+    this.releaseInput();
+  }
+
+  private handleVisibility(): void {
+    this.audio.setSuspended(document.hidden);
+    if (document.hidden) this.releaseInput();
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (this.paused || e.metaKey || e.ctrlKey || e.altKey) return;
     this.audio.unlock();
-    if (this.paused) return;
+    // Let focused buttons and links keep their own keys
+    const el = e.target as HTMLElement | null;
+    const onControl = Boolean(el && el.closest && el.closest("button, a"));
     const k = e.key.toLowerCase();
-    if (
-      [
-        "arrowup",
-        "arrowdown",
-        "arrowleft",
-        "arrowright",
-        "w",
-        "a",
-        "s",
-        "d",
-        " ",
-      ].includes(k)
-    ) {
-      e.preventDefault();
+    if (onControl && (k === " " || k === "enter" || k === "tab")) return;
+    if (this.scene === "title") {
+      if (!["tab", "shift", "escape"].includes(k) && !e.repeat) this.beginGame();
+      return;
     }
+    if (MOVE_KEYS.includes(k) || k === " ") e.preventDefault();
     this.keys[k] = true;
-    if (
-      ["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"].includes(
-        k
-      )
-    ) {
-      this.hasMovedOnce = true;
-      this.player.targetX = null;
-      this.player.targetY = null;
-    }
-    if (k === " " || k === "e" || k === "enter") {
-      this.triggerInteract();
-    }
+    if (MOVE_KEYS.includes(k)) this.player.path = [];
+    if (e.repeat) return;
+    if (k === "shift") this.dash();
+    else if (k === " " || k === "e" || k === "enter") this.act();
+    else if (k === "escape") this.tokyo.closeScope();
   }
 
   private handleKeyUp(e: KeyboardEvent): void {
@@ -453,71 +472,89 @@ export class PixelGameEngine {
 
   private handlePointerDown(e: PointerEvent): void {
     this.audio.unlock();
+    if (this.scene === "title") {
+      this.beginGame();
+      return;
+    }
     if (this.paused || this.scene === "wormhole") return;
+    if (this.scene === "tokyo" && this.tokyo.inScope()) {
+      this.tokyo.closeScope();
+      return;
+    }
+    if (!this.canControl()) return;
     const rect = this.canvas.getBoundingClientRect();
-    const sx = ((e.clientX - rect.left) / rect.width) * this.canvas.width;
-    const sy = ((e.clientY - rect.top) / rect.height) * this.canvas.height;
-    const wx = sx / this.zoom + this.camX;
-    const wy = sy / this.zoom + this.camY;
-    this.hasMovedOnce = true;
+    const wx = ((e.clientX - rect.left) / rect.width) * this.viewWidth() + this.camX;
+    const wy =
+      ((e.clientY - rect.top) / rect.height) * (this.canvas.height / this.zoom) + this.camY;
+    let tx = Math.floor(wx / TILE_SIZE);
+    let ty = Math.floor(wy / TILE_SIZE);
+    const p = this.player;
 
     if (this.scene === "tokyo") {
-      for (const b of TOKYO_BUILDINGS) {
-        const bx = b.tx * TILE_SIZE;
-        const by = b.ty * TILE_SIZE;
-        if (
-          wx >= bx &&
-          wx <= bx + b.tw * TILE_SIZE &&
-          wy >= by &&
-          wy <= by + b.th * TILE_SIZE
-        ) {
-          const doorX = b.doorTx * TILE_SIZE + TILE_SIZE / 2;
-          const doorY = b.doorTy * TILE_SIZE + TILE_SIZE / 2;
-          const dist = Math.hypot(this.player.x - doorX, this.player.y - doorY);
-          if (dist < 62) {
-            this.nearbyBuilding = b;
-            this.triggerInteract();
-          } else {
-            this.player.targetX = doorX;
-            this.player.targetY = doorY;
-          }
+      const b = this.tokyo.buildingAt(wx, wy);
+      if (b) {
+        tx = b.doorTx;
+        ty = b.doorTy;
+        if (Math.hypot(p.x - (tx * TILE_SIZE + 16), p.y - (ty * TILE_SIZE + 16)) < 44) {
+          this.tokyo.knock(b);
           return;
         }
+      } else if (this.tokyo.hasNearby() && Math.hypot(wx - p.x, wy - p.y) < 56) {
+        this.tokyo.interact();
+        return;
       }
-      if (this.nearbyProp) {
-        const px = this.nearbyProp.tx * TILE_SIZE + 16;
-        const py = this.nearbyProp.ty * TILE_SIZE + 16;
-        if (Math.hypot(wx - px, wy - py) < 32) {
-          this.triggerInteract();
-          return;
-        }
+    } else if (this.scene === "interior" && this.interior.hasNearby()) {
+      if (Math.hypot(wx - p.x, wy - p.y) < 64) {
+        this.interior.interact();
+        return;
       }
     }
-
-    this.player.targetX = wx;
-    this.player.targetY = wy;
+    this.walkTo(tx, ty);
   }
+
+  private walkTo(tx: number, ty: number): void {
+    const p = this.player;
+    const solid = (x: number, y: number) =>
+      this.scene === "temple" ? this.temple.isUnknown(x, y) : this.isSolid(x, y);
+    const path = findPath(
+      solid,
+      this.worldSize().w / TILE_SIZE,
+      Math.floor(p.x / TILE_SIZE),
+      Math.floor(p.y / TILE_SIZE),
+      tx,
+      ty
+    );
+    // Skip re-centring on the current tile when the first step is a clear line
+    if (path.length > 1 && !this.blockedBetween(path[1])) path.shift();
+    p.path = path;
+  }
+
+  private blockedBetween(to: { x: number; y: number }): boolean {
+    const p = this.player;
+    for (let i = 1; i <= 6; i++) {
+      if (this.collidesAt(p.x + ((to.x - p.x) * i) / 6, p.y + ((to.y - p.y) * i) / 6)) return true;
+    }
+    return false;
+  }
+
+  // ==================== UPDATE ====================
 
   private loop(timestamp: number): void {
     const dt = Math.min(0.05, (timestamp - this.lastTimestamp) / 1000);
     this.lastTimestamp = timestamp;
-    this.time += dt;
-
-    if (!this.paused) {
-      this.update(dt);
-    }
+    if (this.freezeTime > 0) this.freezeTime -= dt;
+    else if (!this.paused) this.update(dt);
     this.render();
-
+    this.emitHud();
     this.rafId = requestAnimationFrame(this.loop);
   }
 
   private update(dt: number): void {
-    if (this.shakeTime > 0) {
-      this.shakeTime = Math.max(0, this.shakeTime - dt);
-    }
-
-    this.updateParticles(dt);
-    this.updatePops(dt);
+    this.time += dt;
+    this.shakeTime = Math.max(0, this.shakeTime - dt);
+    this.bannerTime = Math.max(0, this.bannerTime - dt);
+    this.updateFade(dt);
+    this.updateEffects(dt);
 
     if (this.scene === "wormhole") {
       this.warpTimer += dt;
@@ -528,515 +565,246 @@ export class PixelGameEngine {
           s.angle = Math.random() * Math.PI * 2;
         }
       }
-      if (this.warpTimer >= this.warpDuration) {
-        this.finishWormhole();
-      }
+      if (this.warpTimer >= WARP_TIME) this.finishWormhole();
       return;
     }
 
-    this.updatePlayerMovement(dt);
+    if (this.focus) {
+      this.focus.time -= dt;
+      if (this.focus.time <= 0) this.focus = null;
+    }
+    if (this.deathTime > 0) {
+      this.deathTime -= dt;
+      if (this.deathTime <= 0 && this.onDeath) this.onDeath();
+    }
 
+    if (this.scene === "title") {
+      this.tokyo.update(dt);
+      return;
+    }
+    this.updatePlayer(dt);
     if (this.scene === "temple") {
-      this.updateTemple(dt);
-    } else if (this.scene === "tokyo") {
-      this.updateTokyo(dt);
-    }
-
+      if (this.fadeDir <= 0) this.runTime += dt;
+      this.temple.update(dt);
+    } else if (this.scene === "tokyo") this.tokyo.update(dt);
+    else if (this.scene === "interior" && this.fadeDir <= 0) this.interior.update(dt);
     this.updateCamera(dt);
+  }
 
-    this.hudTimer += dt;
-    if (this.hudTimer >= 0.14) {
-      this.hudTimer = 0;
-      this.emitHud(false);
+  private updateFade(dt: number): void {
+    if (this.fadeDir === 0) return;
+    this.fade += (this.fadeDir * dt) / FADE_TIME;
+    if (this.fade >= 1) {
+      this.fade = 1;
+      this.fadeDir = -1;
+      const then = this.onFade;
+      this.onFade = null;
+      if (then) then();
+    } else if (this.fade <= 0) {
+      this.fade = 0;
+      this.fadeDir = 0;
     }
   }
 
-  private updatePlayerMovement(dt: number): void {
-    if (this.player.invulnTimer > 0) {
-      this.player.invulnTimer = Math.max(0, this.player.invulnTimer - dt);
-    }
-
-    let dx = 0;
-    let dy = 0;
-
-    if (this.keys["arrowleft"] || this.keys["a"] || this.virtualDir === "left") dx -= 1;
-    if (this.keys["arrowright"] || this.keys["d"] || this.virtualDir === "right") dx += 1;
-    if (this.keys["arrowup"] || this.keys["w"] || this.virtualDir === "up") dy -= 1;
-    if (this.keys["arrowdown"] || this.keys["s"] || this.virtualDir === "down") dy += 1;
-
-    if (
-      dx === 0 &&
-      dy === 0 &&
-      this.player.targetX !== null &&
-      this.player.targetY !== null
-    ) {
-      const tdx = this.player.targetX - this.player.x;
-      const tdy = this.player.targetY - this.player.y;
-      const dist = Math.hypot(tdx, tdy);
-      if (dist < 6) {
-        this.player.targetX = null;
-        this.player.targetY = null;
-      } else {
-        dx = tdx / dist;
-        dy = tdy / dist;
-      }
-    } else if (dx !== 0 && dy !== 0) {
-      const inv = 1 / Math.SQRT2;
-      dx *= inv;
-      dy *= inv;
-    }
-
-    this.player.moving = dx !== 0 || dy !== 0;
-
-    if (this.player.moving) {
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        this.player.facing = dx > 0 ? "right" : "left";
-      } else {
-        this.player.facing = dy > 0 ? "down" : "up";
-      }
-
-      const stepX = dx * PLAYER_SPEED * dt;
-      const stepY = dy * PLAYER_SPEED * dt;
-
-      if (!this.collidesAt(this.player.x + stepX, this.player.y)) {
-        this.player.x += stepX;
-      } else if (dx !== 0 && dy === 0) {
-        const centerY =
-          Math.floor(this.player.y / TILE_SIZE) * TILE_SIZE + TILE_SIZE / 2;
-        const nudge =
-          Math.sign(centerY - this.player.y) *
-          Math.min(2, Math.abs(centerY - this.player.y));
-        if (!this.collidesAt(this.player.x, this.player.y + nudge)) {
-          this.player.y += nudge;
-        }
-      }
-
-      if (!this.collidesAt(this.player.x, this.player.y + stepY)) {
-        this.player.y += stepY;
-      } else if (dy !== 0 && dx === 0) {
-        const centerX =
-          Math.floor(this.player.x / TILE_SIZE) * TILE_SIZE + TILE_SIZE / 2;
-        const nudge =
-          Math.sign(centerX - this.player.x) *
-          Math.min(2, Math.abs(centerX - this.player.x));
-        if (!this.collidesAt(this.player.x + nudge, this.player.y)) {
-          this.player.x += nudge;
-        }
-      }
-
-      this.player.walkTimer += dt;
-      if (this.player.walkTimer >= 0.14) {
-        this.player.walkTimer = 0;
-        this.player.walkFrame = (this.player.walkFrame + 1) % 4;
-      }
-      this.audio.playStep(this.scene === "tokyo");
-    } else {
-      this.player.walkFrame = 0;
-    }
+  private moveInput(): { x: number; y: number } {
+    const k = this.keys;
+    let x = this.stick.x;
+    let y = this.stick.y;
+    if (k.arrowleft || k.a) x -= 1;
+    if (k.arrowright || k.d) x += 1;
+    if (k.arrowup || k.w) y -= 1;
+    if (k.arrowdown || k.s) y += 1;
+    const len = Math.hypot(x, y);
+    return len > 1 ? { x: x / len, y: y / len } : { x, y };
   }
 
-  private collidesAt(wx: number, wy: number): boolean {
-    const r = PLAYER_RADIUS;
-    const points = [
-      [wx - r, wy - r],
-      [wx + r, wy - r],
-      [wx - r, wy + r],
-      [wx + r, wy + r],
-    ];
-
-    for (const [px, py] of points) {
-      const tx = Math.floor(px / TILE_SIZE);
-      const ty = Math.floor(py / TILE_SIZE);
-      if (this.scene === "temple") {
-        if (this.isTempleTileSolid(tx, ty)) return true;
-      } else {
-        if (isTokyoTileSolid(tx, ty)) return true;
-      }
-    }
-    return false;
-  }
-
-  private isTempleTileSolid(tx: number, ty: number): boolean {
-    if (tx < 0 || tx >= TEMPLE_COLS || ty < 0 || ty >= TEMPLE_ROWS) {
-      return true;
-    }
-    const cell = TEMPLE_GRID[ty][tx];
-    if (cell === "#") return true;
-    if (cell === "G") {
-      const gate = this.gates.find((g) => g.tx === tx && g.ty === ty);
-      return gate ? !gate.open : true;
-    }
-    return false;
-  }
-
-  private updateTemple(dt: number): void {
-    // Permanently clear fog-of-war as the explorer advances with their torch!
-    this.revealFogAt(this.player.x, this.player.y, FOG_REVEAL_RADIUS);
-
-    const ptx = Math.floor(this.player.x / TILE_SIZE);
-    const pty = Math.floor(this.player.y / TILE_SIZE);
-
-    // 1. Collect Golden Idols
-    for (const idol of this.idols) {
-      if (idol.collected) continue;
-      const ix = idol.tx * TILE_SIZE + TILE_SIZE / 2;
-      const iy = idol.ty * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.hypot(this.player.x - ix, this.player.y - iy) < 20) {
-        idol.collected = true;
-        this.audio.playIdol();
-        this.spawnBurst(ix, iy, idol.color, 20);
-        this.spawnPop(ix, iy - 12, "+★", idol.color);
-        this.emitHud(true);
-      }
+  private updatePlayer(dt: number): void {
+    const p = this.player;
+    p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    p.dashCooldown = Math.max(0, p.dashCooldown - dt);
+    p.moving = false;
+    if (!this.canControl()) {
+      p.dashTimer = 0;
+      return;
     }
 
-    // 2. Ancient Rune Switch -> opens East Stone Gate
-    for (const sw of this.switches) {
-      if (sw.pressed) continue;
-      const sx = sw.tx * TILE_SIZE + TILE_SIZE / 2;
-      const sy = sw.ty * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.hypot(this.player.x - sx, this.player.y - sy) < 18) {
-        sw.pressed = true;
-        this.checkpointX = sx;
-        this.checkpointY = sy;
-        this.audio.playSwitch();
-        this.shakeTime = 0.45;
-        this.shakeIntensity = 5;
-        this.spawnBurst(sx, sy, "#22d3ee", 24);
-        this.spawnPop(sx, sy - 14, "GATE OPEN", "#22d3ee");
-        for (const g of this.gates) {
-          if (g.gateId === sw.gateId) {
-            g.open = true;
-            const gx = g.tx * TILE_SIZE + 16;
-            const gy = g.ty * TILE_SIZE + 16;
-            this.revealFogAt(gx, gy, 56);
-            this.spawnBurst(gx, gy, "#22d3ee", 20);
-          }
-        }
-        this.emitHud(true);
-      }
+    if (p.dashTimer > 0) {
+      p.dashTimer = Math.max(0, p.dashTimer - dt);
+      this.trail.push({ x: p.x, y: p.y, life: 0.25, facing: p.facing });
+      this.move(p.dashX * DASH_SPEED * dt, p.dashY * DASH_SPEED * dt);
+      p.moving = true;
+      return;
     }
 
-    for (const g of this.gates) {
-      if (g.open && g.openProgress < 1) {
-        g.openProgress = Math.min(1, g.openProgress + dt * 1.8);
-      }
-    }
-
-    // 3. Floor Spikes
-    if (this.player.invulnTimer <= 0) {
-      for (const sp of this.spikes) {
-        const cycle = (this.time + sp.phaseOffset) % 2.8;
-        const active = cycle >= 1.8 && cycle < 2.6;
-        if (active && ptx === sp.tx && pty === sp.ty) {
-          this.bumpPlayer();
-          break;
-        }
-      }
-    }
-
-    // 4. Indiana Jones Rolling Boulder!
-    if (this.boulder.cooldown > 0) {
-      this.boulder.cooldown = Math.max(0, this.boulder.cooldown - dt);
-    }
-
-    if (
-      !this.boulder.active &&
-      this.boulder.cooldown <= 0 &&
-      ptx >= this.boulder.triggerMinTx &&
-      ptx <= this.boulder.triggerMaxTx &&
-      pty >= this.boulder.triggerMinTy &&
-      pty <= this.boulder.triggerMaxTy
-    ) {
-      this.boulder.active = true;
-      this.boulder.x = this.boulder.startX;
-      this.boulder.y = this.boulder.startY;
-      this.boulder.rotation = 0;
-      this.shakeTime = 0.4;
-      this.shakeIntensity = 4;
-      this.audio.playBoulderRumble();
-      this.spawnPop(this.player.x, this.player.y - 18, "!", "#fb923c");
-    }
-
-    if (this.boulder.active) {
-      this.boulder.x -= this.boulder.speed * dt;
-      this.boulder.rotation -= 6.5 * dt;
-      if (Math.random() < 0.45) {
-        this.particles.push({
-          x: this.boulder.x + 8,
-          y: this.boulder.y + 8,
-          vx: 15 + Math.random() * 20,
-          vy: -10 - Math.random() * 15,
-          life: 0.35,
-          maxLife: 0.35,
-          color: "#a8a29e",
-          size: 3,
-        });
-      }
-
-      if (
-        this.player.invulnTimer <= 0 &&
-        Math.hypot(this.player.x - this.boulder.x, this.player.y - this.boulder.y) <
-          this.boulder.radius + PLAYER_RADIUS - 2
-      ) {
-        this.bumpPlayer();
-      }
-
-      if (this.boulder.x <= this.boulder.endX) {
-        this.boulder.active = false;
-        this.boulder.cooldown = 3.5;
-        this.spawnBurst(this.boulder.endX, this.boulder.endY, "#a8a29e", 14);
-      }
-    }
-
-    // Checkpoint near boulder corridor west entrance
-    if (ptx === 1 && pty === 9) {
-      this.checkpointX = 1 * TILE_SIZE + TILE_SIZE / 2;
-      this.checkpointY = 9 * TILE_SIZE + TILE_SIZE / 2;
-    }
-
-    // 5. Wormhole Exit!
-    const wx = TEMPLE_WORMHOLE.tx * TILE_SIZE + TILE_SIZE / 2;
-    const wy = TEMPLE_WORMHOLE.ty * TILE_SIZE + TILE_SIZE / 2;
-    if (Math.hypot(this.player.x - wx, this.player.y - wy) < 22) {
-      this.startWormhole("tokyo");
-    }
-  }
-
-  private bumpPlayer(): void {
-    this.audio.playBump();
-    this.shakeTime = 0.35;
-    this.shakeIntensity = 6;
-    this.spawnBurst(this.player.x, this.player.y, "#fde047", 14);
-    this.player.x = this.checkpointX;
-    this.player.y = this.checkpointY;
-    this.player.targetX = null;
-    this.player.targetY = null;
-    this.player.invulnTimer = 1.4;
-  }
-
-  private updateTokyo(dt: number): void {
-    const maxW = TOKYO_COLS * TILE_SIZE;
-    const maxH = TOKYO_ROWS * TILE_SIZE;
-
-    // Gliding Shinkansen bullet train across the skyline viaduct
-    this.trainX += 135 * dt;
-    if (this.trainX > maxW + 320) {
-      this.trainX = -180;
-    }
-
-    // Drifting Sakura petals
-    for (const p of this.sakura) {
-      p.x += (p.vx + Math.sin(this.time * 2 + p.swayPhase) * 8) * dt;
-      p.y += p.vy * dt;
-      if (p.x < -10) p.x = maxW + 10;
-      if (p.y > maxH + 10) {
-        p.y = 4 * TILE_SIZE;
-        p.x = Math.random() * maxW;
-      }
-    }
-
-    // Soft neon night drizzle
-    for (const r of this.rain) {
-      r.x -= r.speed * 0.14 * dt;
-      r.y += r.speed * dt;
-      if (r.y > maxH) {
-        r.y = 4 * TILE_SIZE;
-        r.x = Math.random() * maxW;
-      }
-      if (r.x < 0) r.x += maxW;
-    }
-
-    // Live Tokyo Taxis & Cruisers (politely brake when player is near their path!)
-    for (const car of this.cars) {
-      const aheadDist = (this.player.x - car.x) * car.dir;
-      const sameLane = Math.abs(this.player.y - car.y) < 34;
-      const shouldBrake = sameLane && aheadDist > -20 && aheadDist < 95;
-      const targetSpeed = shouldBrake ? 0 : car.maxSpeed;
-      car.speed += (targetSpeed - car.speed) * Math.min(1, dt * 7);
-      car.x += car.dir * car.speed * dt;
-      if (car.dir === 1 && car.x > maxW + 90) car.x = -90;
-      if (car.dir === -1 && car.x < -90) car.x = maxW + 90;
-    }
-
-    // Wandering NPCs (Shiba, Calico Cat, Pedestrians)
-    for (const npc of this.npcs) {
-      if (npc.heartTimer > 0) {
-        npc.heartTimer = Math.max(0, npc.heartTimer - dt);
-      }
-      if (npc.pauseTimer > 0) {
-        npc.pauseTimer -= dt;
-        if (npc.pauseTimer <= 0) {
-          const angle = Math.random() * Math.PI * 2;
-          const speed = npc.type === "pedestrian" ? 32 : 28;
-          npc.vx = Math.cos(angle) * speed;
-          npc.vy = Math.sin(angle) * speed * 0.25;
-          npc.facing = npc.vx >= 0 ? "right" : "left";
-        }
-      } else {
-        const nx = npc.x + npc.vx * dt;
-        const ny = npc.y + npc.vy * dt;
-        const distFromHome = Math.hypot(nx - npc.homeX, ny - npc.homeY);
-        const tx = Math.floor(nx / TILE_SIZE);
-        const ty = Math.floor(ny / TILE_SIZE);
-        if (distFromHome > 68 || isTokyoTileSolid(tx, ty)) {
-          npc.vx = 0;
-          npc.vy = 0;
-          npc.pauseTimer = 0.8 + Math.random() * 1.5;
-        } else {
-          npc.x = nx;
-          npc.y = ny;
-          npc.walkTimer += dt;
-          if (npc.walkTimer > 0.18) {
-            npc.walkTimer = 0;
-            npc.walkFrame = (npc.walkFrame + 1) % 2;
-          }
-          if (Math.random() < 0.015) {
-            npc.vx = 0;
-            npc.vy = 0;
-            npc.pauseTimer = 0.9 + Math.random() * 1.6;
-          }
-        }
-      }
-    }
-
-    // Detect nearby interactive building, prop, or animal
-    this.nearbyBuilding = null;
-    for (const b of TOKYO_BUILDINGS) {
-      const dx = b.doorTx * TILE_SIZE + TILE_SIZE / 2;
-      const dy = b.doorTy * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.hypot(this.player.x - dx, this.player.y - dy) < 42) {
-        this.nearbyBuilding = b;
-        break;
-      }
-    }
-
-    this.nearbyProp = null;
-    for (const p of TOKYO_PROPS) {
-      const px = p.tx * TILE_SIZE + TILE_SIZE / 2;
-      const py = p.ty * TILE_SIZE + TILE_SIZE / 2;
-      const dist = Math.hypot(this.player.x - px, this.player.y - py);
-      if (p.type === "portal" && dist < 20) {
-        this.startWormhole("temple");
+    let { x: dx, y: dy } = this.moveInput();
+    let limit = Infinity;
+    if (dx === 0 && dy === 0 && p.path.length > 0) {
+      const next = p.path[0];
+      const tx = next.x - p.x;
+      const ty = next.y - p.y;
+      const dist = Math.hypot(tx, ty);
+      if (dist < 3) {
+        p.path.shift();
+        if (p.path.length === 0) return;
+      } else if (this.scene === "temple" && !this.temple.mayStep(next.x, next.y)) {
         return;
-      }
-      if (dist < 42) {
-        this.nearbyProp = p;
-        break;
-      }
-    }
-
-    this.nearbyPet = null;
-    for (const npc of this.npcs) {
-      if (npc.type !== "shiba" && npc.type !== "cat") continue;
-      if (Math.hypot(this.player.x - npc.x, this.player.y - npc.y) < 36) {
-        this.nearbyPet = npc;
-        break;
+      } else {
+        dx = tx / dist;
+        dy = ty / dist;
+        limit = dist;
       }
     }
-  }
-
-  private spawnBurst(x: number, y: number, color: string, count: number): void {
-    for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const spd = 25 + Math.random() * 85;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd,
-        life: 0.4 + Math.random() * 0.35,
-        maxLife: 0.75,
-        color,
-        size: Math.random() > 0.4 ? 4 : 2,
-      });
+    if (dx === 0 && dy === 0) {
+      p.walkFrame = 0;
+      return;
     }
+
+    if (Math.abs(dx) >= Math.abs(dy)) p.facing = dx > 0 ? "right" : "left";
+    else p.facing = dy > 0 ? "down" : "up";
+    const speed = this.scene === "tokyo" ? CITY_SPEED : TEMPLE_SPEED;
+    const step = Math.min(speed * dt, limit);
+    const moved = this.move(dx * step, dy * step);
+    if (!moved && p.path.length > 0) p.path = [];
+
+    p.moving = true;
+    p.walkTimer += dt;
+    if (p.walkTimer >= 0.13) {
+      p.walkTimer = 0;
+      p.walkFrame = (p.walkFrame + 1) % 4;
+      if (this.scene === "temple" && p.walkFrame % 2 === 0) this.spawnDust(p.x, p.y + 10);
+    }
+    this.audio.playStep(this.scene !== "temple");
   }
 
-  private spawnPop(x: number, y: number, text: string, color: string): void {
-    this.pops.push({ x, y, text, color, life: 1.35, maxLife: 1.35 });
+  /** Slide along walls, and ease around corners when nearly lined up. */
+  private move(sx: number, sy: number): boolean {
+    const p = this.player;
+    const x0 = p.x;
+    const y0 = p.y;
+    const centre = (v: number) => Math.floor(v / TILE_SIZE) * TILE_SIZE + TILE_SIZE / 2;
+    const nudge = (v: number, by: number) =>
+      Math.sign(centre(v) - v) * Math.min(Math.abs(by), Math.abs(centre(v) - v));
+
+    if (!this.collidesAt(p.x + sx, p.y)) p.x += sx;
+    else if (Math.abs(sx) > Math.abs(sy) * 2) {
+      const n = nudge(p.y, sx);
+      if (!this.collidesAt(p.x, p.y + n)) p.y += n;
+    }
+    if (!this.collidesAt(p.x, p.y + sy)) p.y += sy;
+    else if (Math.abs(sy) > Math.abs(sx) * 2) {
+      const n = nudge(p.x, sy);
+      if (!this.collidesAt(p.x + n, p.y)) p.x += n;
+    }
+    return Math.hypot(p.x - x0, p.y - y0) > 0.01;
   }
 
-  private updateParticles(dt: number): void {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+  private collidesAt(x: number, y: number): boolean {
+    const r = PLAYER_RADIUS;
+    for (const px of [x - r, x + r]) {
+      for (const py of [y - r, y + r]) {
+        if (this.isSolid(Math.floor(px / TILE_SIZE), Math.floor(py / TILE_SIZE))) return true;
+      }
+    }
+    return false;
+  }
+
+  private isSolid(tx: number, ty: number): boolean {
+    if (this.scene === "temple") return this.temple.isSolid(tx, ty);
+    if (this.scene === "interior") return this.interior.isSolid(tx, ty);
+    return this.tokyo.isSolid(tx, ty);
+  }
+
+  private updateEffects(dt: number): void {
+    for (const p of this.particles) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
-      if (p.life <= 0) this.particles.splice(i, 1);
     }
-  }
-
-  private updatePops(dt: number): void {
-    for (let i = this.pops.length - 1; i >= 0; i--) {
-      const p = this.pops[i];
-      p.y -= 18 * dt;
+    this.particles = this.particles.filter((p) => p.life > 0);
+    for (const p of this.pops) {
+      p.y -= 16 * dt;
       p.life -= dt;
-      if (p.life <= 0) this.pops.splice(i, 1);
     }
+    this.pops = this.pops.filter((p) => p.life > 0);
+    for (const t of this.trail) t.life -= dt;
+    this.trail = this.trail.filter((t) => t.life > 0);
   }
 
-  private getWorldSize(): { w: number; h: number } {
-    if (this.scene === "tokyo") {
-      return { w: TOKYO_COLS * TILE_SIZE, h: TOKYO_ROWS * TILE_SIZE };
+  // ==================== CAMERA ====================
+
+  private worldSize(): { w: number; h: number } {
+    if (this.scene === "temple") return this.temple.size();
+    if (this.scene === "interior") return this.interior.size();
+    return this.tokyo.size();
+  }
+
+  private cameraGoal(): { x: number; y: number } {
+    const { w, h } = this.worldSize();
+    const vw = this.viewWidth();
+    const vh = this.canvas.height / this.zoom;
+    const at = this.focus || this.player;
+    let y = at.y;
+    if (this.scene === "tokyo" || this.scene === "title") {
+      // On the promenade the camera tilts up toward Fuji
+      const k = Math.max(0, Math.min(1, (18 * TILE_SIZE - at.y) / (4 * TILE_SIZE)));
+      y -= vh * 0.34 * k;
     }
-    return { w: TEMPLE_COLS * TILE_SIZE, h: TEMPLE_ROWS * TILE_SIZE };
+    const clamp = (v: number, size: number, view: number) =>
+      size <= view ? (size - view) / 2 : Math.max(0, Math.min(size - view, v - view / 2));
+    return { x: clamp(at.x, w, vw), y: clamp(y, h, vh) };
   }
 
   private snapCamera(): void {
-    const { w, h } = this.getWorldSize();
-    const viewW = this.canvas.width / this.zoom;
-    const viewH = this.canvas.height / this.zoom;
-    this.camX =
-      w <= viewW
-        ? (w - viewW) / 2
-        : Math.max(0, Math.min(w - viewW, this.player.x - viewW / 2));
-    this.camY =
-      h <= viewH
-        ? (h - viewH) / 2
-        : Math.max(0, Math.min(h - viewH, this.player.y - viewH / 2));
+    const goal = this.cameraGoal();
+    this.camX = goal.x;
+    this.camY = goal.y;
   }
 
   private updateCamera(dt: number): void {
-    const { w, h } = this.getWorldSize();
-    const viewW = this.canvas.width / this.zoom;
-    const viewH = this.canvas.height / this.zoom;
-    const idealX =
-      w <= viewW
-        ? (w - viewW) / 2
-        : Math.max(0, Math.min(w - viewW, this.player.x - viewW / 2));
-    const idealY =
-      h <= viewH
-        ? (h - viewH) / 2
-        : Math.max(0, Math.min(h - viewH, this.player.y - viewH / 2));
-
-    const t = Math.min(1, dt * 7);
-    this.camX += (idealX - this.camX) * t;
-    this.camY += (idealY - this.camY) * t;
+    const goal = this.cameraGoal();
+    const t = 1 - Math.exp(-dt * (this.focus ? 5 : 7));
+    this.camX += (goal.x - this.camX) * t;
+    this.camY += (goal.y - this.camY) * t;
   }
 
-  private emitHud(force: boolean): void {
-    const idolsFound = this.idols.filter((i) => i.collected).length;
-    const nearbyInteractive = Boolean(
-      this.scene === "tokyo" &&
-        (this.nearbyBuilding || this.nearbyProp || this.nearbyPet)
-    );
-    const key = `${this.scene}-${idolsFound}-${nearbyInteractive}`;
-    if (!force && key === this.lastHudKey) return;
-    this.lastHudKey = key;
+  // ==================== RENDER ====================
 
-    this.callbacks.onHudUpdate({
+  private emitHud(): void {
+    const nearby =
+      (this.scene === "tokyo" && this.tokyo.hasNearby()) ||
+      (this.scene === "interior" && this.interior.hasNearby());
+    const showBanner = this.bannerTime > 0;
+    const hud = {
       scene: this.scene,
-      idolsFound,
-      idolsTotal: this.idols.length,
-      nearbyInteractive,
-    });
+      relics: this.temple.relics.length,
+      relicsTotal: RELIC_IDS.length,
+      relicsEver: this.save.relics.length,
+      nearbyInteractive: nearby,
+      runTime: Math.floor(this.runTime),
+      banner: showBanner ? this.bannerText : "",
+      bannerSub: showBanner ? this.bannerSub : "",
+      best: this.save.best,
+      catHome: this.save.catHome,
+    };
+    const key = JSON.stringify(hud);
+    if (key === this.lastHudKey) return;
+    this.lastHudKey = key;
+    this.callbacks.onHudUpdate(hud);
   }
 
-  // ==================== RENDERING ====================
+  public drawTrail(ctx: CanvasRenderingContext2D, inTokyo: boolean): void {
+    for (const t of this.trail) {
+      ctx.globalAlpha = t.life * 1.8;
+      drawPlayer(ctx, { ...this.player, x: t.x, y: t.y, invulnTimer: 0 }, inTokyo, this.time);
+    }
+    ctx.globalAlpha = 1;
+  }
 
   private render(): void {
     const ctx = this.ctx;
+    const { width, height } = this.canvas;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
     ctx.imageSmoothingEnabled = false;
 
     if (this.scene === "wormhole") {
@@ -1044,192 +812,84 @@ export class PixelGameEngine {
       return;
     }
 
-    ctx.fillStyle = this.scene === "temple" ? "#040305" : "#050414";
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.fillStyle = "#090618";
+    ctx.fillRect(0, 0, width, height);
 
-    let shakeX = 0;
-    let shakeY = 0;
-    if (this.shakeTime > 0) {
-      shakeX = (Math.random() - 0.5) * 2 * this.shakeIntensity;
-      shakeY = (Math.random() - 0.5) * 2 * this.shakeIntensity;
-    }
+    // Snap the camera to device pixels so nothing shimmers while scrolling
+    const z = this.zoom;
+    const jolt = this.shakeTime > 0 ? this.shakePower : 0;
+    const ox = Math.round((this.camX + (Math.random() - 0.5) * jolt) * z);
+    const oy = Math.round((this.camY + (Math.random() - 0.5) * jolt) * z);
+    ctx.setTransform(z, 0, 0, z, -ox, -oy);
+    const view: View = { x: ox / z, y: oy / z, w: width / z, h: height / z };
 
-    ctx.save();
-    ctx.scale(this.zoom, this.zoom);
-    ctx.translate(
-      Math.round(-this.camX + shakeX),
-      Math.round(-this.camY + shakeY)
-    );
+    if (this.scene === "temple") this.temple.render(ctx);
+    else if (this.scene === "interior") this.interior.render(ctx, view);
+    else this.tokyo.render(ctx, view);
 
-    if (this.scene === "temple") {
-      this.renderTemple(ctx);
-    } else {
-      this.renderTokyo(ctx);
-    }
-
-    // Particles
+    if (this.isDying()) this.renderDeath(ctx);
     for (const p of this.particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       ctx.fillStyle = p.color;
       ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
     }
-    ctx.globalAlpha = 1;
-
-    // Minimal in-world floating pops
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
     for (const pop of this.pops) {
-      ctx.globalAlpha = Math.max(0, pop.life / pop.maxLife);
+      ctx.globalAlpha = Math.min(1, (pop.life / pop.maxLife) * 2);
+      ctx.fillStyle = "#120a24";
+      const half = ctx.measureText(pop.text).width / 2 + 5;
+      ctx.fillRect(Math.round(pop.x - half), Math.round(pop.y - 11), Math.round(half * 2), 15);
       ctx.fillStyle = pop.color;
-      ctx.font = 'bold 10px "Courier New", monospace';
-      ctx.textAlign = "center";
       ctx.fillText(pop.text, Math.round(pop.x), Math.round(pop.y));
     }
     ctx.globalAlpha = 1;
 
-    ctx.restore();
-  }
-
-  private renderTemple(ctx: CanvasRenderingContext2D): void {
-    for (let ty = 0; ty < TEMPLE_ROWS; ty++) {
-      for (let tx = 0; tx < TEMPLE_COLS; tx++) {
-        const cell = TEMPLE_GRID[ty][tx];
-        if (cell === "#") {
-          const floorBelow =
-            ty + 1 < TEMPLE_ROWS && TEMPLE_GRID[ty + 1][tx] !== "#";
-          drawTempleWall(ctx, tx, ty, floorBelow);
-        } else {
-          drawTempleFloor(ctx, tx, ty);
-        }
-      }
-    }
-
-    for (const t of this.torches) {
-      drawTorchSconce(ctx, t.tx, t.ty, this.time, t.phase);
-    }
-
-    for (const sp of this.spikes) {
-      const cycle = (this.time + sp.phaseOffset) % 2.8;
-      const warning = cycle >= 1.3 && cycle < 1.8;
-      const active = cycle >= 1.8 && cycle < 2.6;
-      drawSpikeTile(ctx, sp.tx, sp.ty, active, warning);
-    }
-
-    for (const sw of this.switches) {
-      drawSwitchPlate(ctx, sw, this.time);
-    }
-    for (const g of this.gates) {
-      drawGate(ctx, g);
-    }
-    for (const idol of this.idols) {
-      drawIdol(ctx, idol, this.time);
-    }
-
-    drawWormhole(ctx, TEMPLE_WORMHOLE.tx, TEMPLE_WORMHOLE.ty, this.time, false);
-    drawBoulder(ctx, this.boulder);
-    drawPlayer(ctx, this.player, false, this.time);
-
-    // Warm flickering additive torch aura around player & torches
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    const flick = Math.sin(this.time * 14) * 4;
-    const pGrad = ctx.createRadialGradient(
-      this.player.x,
-      this.player.y,
-      6,
-      this.player.x,
-      this.player.y,
-      96 + flick
-    );
-    pGrad.addColorStop(0, "rgba(255, 185, 70, 0.24)");
-    pGrad.addColorStop(0.55, "rgba(249, 115, 22, 0.1)");
-    pGrad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = pGrad;
-    ctx.beginPath();
-    ctx.arc(this.player.x, this.player.y, 96 + flick, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // True Fog of War mask: unexplored temple stays 100% pitch black; explored areas stay clear!
-    ctx.drawImage(this.fogCanvas, 0, 0);
-
-    // Tiny subtle fading keycap glyph right next to player ONLY before their first move
-    if (!this.hasMovedOnce) {
-      const alpha = 0.55 + 0.35 * Math.sin(this.time * 4);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = "#fde68a";
-      ctx.font = 'bold 9px "Courier New", monospace';
-      ctx.textAlign = "center";
-      ctx.fillText("WASD", Math.round(this.player.x), Math.round(this.player.y - 22));
-      ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.renderHud(ctx);
+    if (this.fade > 0) {
+      ctx.globalAlpha = this.fade;
+      ctx.fillStyle = "#090618";
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalAlpha = 1;
     }
   }
 
-  private renderTokyo(ctx: CanvasRenderingContext2D): void {
-    const worldW = TOKYO_COLS * TILE_SIZE;
-    const worldH = TOKYO_ROWS * TILE_SIZE;
-
-    drawTokyoSkyline(ctx, this.time, this.trainX);
-    drawTokyoGround(ctx, this.time);
-
-    for (const b of TOKYO_BUILDINGS) {
-      drawTokyoBuilding(
-        ctx,
-        b,
-        this.time,
-        this.nearbyBuilding?.id === b.id
-      );
-    }
-
-    for (const p of TOKYO_PROPS) {
-      drawTokyoProp(ctx, p, this.time, this.nearbyProp?.id === p.id);
-    }
-
-    // Depth-sorted actors (player, pedestrians, Shiba, calico cat, live taxis)
-    const actors: Array<{ y: number; draw: () => void }> = [
-      {
-        y: this.player.y,
-        draw: () => drawPlayer(ctx, this.player, true, this.time),
-      },
-      ...this.npcs.map((n) => ({
-        y: n.y,
-        draw: () => drawTokyoNpc(ctx, n, this.time),
-      })),
-      ...this.cars.map((c) => ({
-        y: c.y,
-        draw: () => drawTokyoCar(ctx, c),
-      })),
-    ];
-    actors.sort((a, b) => a.y - b.y);
-    for (const a of actors) {
-      a.draw();
-    }
-
-    // Lush additive neon bloom pass
-    drawTokyoNeonBloom(ctx, this.time);
-
-    // Subtle neon rain + drifting sakura petals clipped cleanly inside Tokyo
+  private renderDeath(ctx: CanvasRenderingContext2D): void {
+    // The hat flies off while the explorer spins away
+    const k = 1 - this.deathTime / DEATH_TIME;
+    const { x, y } = this.player;
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, worldW, worldH);
-    ctx.clip();
+    ctx.translate(Math.round(x), Math.round(y));
+    ctx.rotate(k * 9);
+    ctx.scale(1 - k, 1 - k);
+    drawPlayer(ctx, { ...this.player, x: 0, y: 0, invulnTimer: 0 }, false, this.time);
+    ctx.restore();
+    const hy = y - 14 - Math.sin(k * Math.PI) * 34 + k * 24;
+    ctx.fillStyle = "#7c4722";
+    ctx.fillRect(Math.round(x + k * 26 - 6), Math.round(hy - 4), 12, 4);
+    ctx.fillStyle = "#5c3317";
+    ctx.fillRect(Math.round(x + k * 26 - 10), Math.round(hy), 20, 2);
+  }
 
-    ctx.strokeStyle = "#a5f3fc";
-    ctx.lineWidth = 1;
-    for (const r of this.rain) {
-      ctx.globalAlpha = r.alpha;
-      ctx.beginPath();
-      ctx.moveTo(r.x, r.y);
-      ctx.lineTo(r.x - r.len * 0.14, r.y + r.len);
-      ctx.stroke();
+  private renderHud(ctx: CanvasRenderingContext2D): void {
+    const s = this.dpr;
+    if (this.scene === "tokyo" && !this.tokyo.inScope()) {
+      drawMinimap(ctx, 14 * s, 14 * s, s, this.player.x, this.player.y, this.time, this.tokyo.isLit);
     }
-
-    for (const p of this.sakura) {
-      ctx.globalAlpha = p.alpha;
-      ctx.fillStyle = "#fbcfe8";
-      ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
-    }
+    if (this.scene !== "temple" && this.scene !== "tokyo") return;
+    if (this.scene === "tokyo" && this.tokyo.inScope()) return;
+    const y = this.scene === "tokyo" ? 104 : 14;
+    ctx.fillStyle = "rgba(9,6,24,0.7)";
+    ctx.fillRect(12 * s, (y - 2) * s, 104 * s, 26 * s);
+    const have = this.scene === "tokyo" ? this.save.relics : this.temple.relics;
+    RELIC_IDS.forEach((id, i) => {
+      const x = (18 + i * 24) * s;
+      ctx.globalAlpha = have.includes(id) ? 1 : 0.2;
+      drawRelicIcon(ctx, id, x, (y + 2) * s, 2 * s);
+    });
     ctx.globalAlpha = 1;
-    ctx.restore();
   }
 
   private renderWormhole(): void {
@@ -1238,7 +898,7 @@ export class PixelGameEngine {
     const h = this.canvas.height;
     const cx = w / 2;
     const cy = h / 2;
-    const progress = Math.min(1, this.warpTimer / this.warpDuration);
+    const progress = Math.min(1, this.warpTimer / WARP_TIME);
 
     ctx.fillStyle = "#040310";
     ctx.fillRect(0, 0, w, h);
@@ -1249,7 +909,7 @@ export class PixelGameEngine {
       const r = ((i / 12 + this.time * 0.95) % 1) * maxR;
       ctx.strokeStyle =
         i % 3 === 0 ? "#22d3ee" : i % 3 === 1 ? "#f472b6" : "#a855f7";
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * this.dpr;
       ctx.globalAlpha = 0.25 + (r / maxR) * 0.6;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -1264,7 +924,7 @@ export class PixelGameEngine {
       const x2 = cx + Math.cos(s.angle) * (s.dist + 0.09) * maxR * 0.88;
       const y2 = cy + Math.sin(s.angle) * (s.dist + 0.09) * maxR * 0.88;
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * this.dpr;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
@@ -1274,7 +934,7 @@ export class PixelGameEngine {
     // Emerging Torii silhouette when warping into Tokyo (zero timeline/years!)
     if (this.warpTarget === "tokyo" && progress > 0.35) {
       const tProg = (progress - 0.35) / 0.65;
-      const sc = 0.4 + tProg * 2.8;
+      const sc = (0.4 + tProg * 2.8) * this.dpr;
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(sc, sc);
@@ -1292,7 +952,7 @@ export class PixelGameEngine {
     ctx.translate(cx, cy);
     ctx.rotate(this.warpTimer * 8.5);
     const scale = Math.max(0.25, 1.8 - progress * 1.3);
-    ctx.scale(scale, scale);
+    ctx.scale(scale * this.dpr, scale * this.dpr);
     drawPlayer(
       ctx,
       {
@@ -1308,7 +968,7 @@ export class PixelGameEngine {
     ctx.restore();
 
     // Arrival white-hot flash
-    if (progress > 0.8) {
+    if (progress > 0.8 && !this.calm) {
       const flash = (progress - 0.8) / 0.2;
       ctx.fillStyle = `rgba(255, 255, 255, ${flash.toFixed(2)})`;
       ctx.fillRect(0, 0, w, h);

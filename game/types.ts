@@ -1,4 +1,4 @@
-export type SceneId = "temple" | "wormhole" | "tokyo";
+export type SceneId = "title" | "temple" | "wormhole" | "tokyo" | "interior";
 
 export type Direction = "up" | "down" | "left" | "right";
 
@@ -10,8 +10,12 @@ export interface PlayerState {
   walkTimer: number;
   moving: boolean;
   invulnTimer: number;
-  targetX: number | null;
-  targetY: number | null;
+  /** Remaining waypoints of a tap-to-move walk. */
+  path: Array<{ x: number; y: number }>;
+  dashTimer: number;
+  dashCooldown: number;
+  dashX: number;
+  dashY: number;
 }
 
 export interface Idol {
@@ -53,53 +57,85 @@ export interface TorchSconce {
 
 export interface BoulderTrap {
   active: boolean;
-  triggered: boolean;
-  startX: number;
-  startY: number;
-  endX: number;
-  endY: number;
+  /** Seconds of rumbling and falling dust left before it drops. */
+  warning: number;
+  /** Route it rolls along, in world pixels, and the leg it is on. */
+  route: Array<{ x: number; y: number }>;
+  leg: number;
   x: number;
   y: number;
   speed: number;
   radius: number;
   rotation: number;
-  triggerMinTx: number;
-  triggerMaxTx: number;
-  triggerMinTy: number;
-  triggerMaxTy: number;
-  cooldown: number;
+  triggerTx: number;
+  triggerTy: number;
 }
 
 export type BuildingIcon = "github" | "linkedin" | "x" | "gmail" | "ramen";
 
+export type BuildingStyle =
+  | BuildingIcon
+  | "office"
+  | "zakkyo"
+  | "mansion"
+  | "capsule"
+  | "konbini"
+  | "machiya"
+  | "sento"
+  | "karaoke"
+  | "pachinko"
+  | "depato";
+
+/** The five buildings that carry Anh Tuan's links and story. */
+export interface TokyoLandmark {
+  title: string;
+  sign: string;
+  subtitle: string;
+  icon: BuildingIcon;
+  flavorText: string;
+  linkUrl?: string;
+  linkLabel?: string;
+  isEasterEgg?: boolean;
+}
+
 export interface TokyoBuilding {
   id: string;
-  title: string;
-  jpSign: string;
-  sideJp: string;
-  subtitle: string;
-  neonColor: string;
-  accentColor: string;
-  bodyColor: string;
+  style: BuildingStyle;
+  /** Footprint in tiles. The door is always on the south face. */
   tx: number;
   ty: number;
   tw: number;
   th: number;
+  /** Extra pixels the building towers above its footprint. */
+  rise: number;
   doorTx: number;
   doorTy: number;
-  linkUrl?: string;
-  linkLabel?: string;
-  icon: BuildingIcon;
-  flavorText: string;
-  isEasterEgg?: boolean;
+  neonColor: string;
+  accentColor: string;
+  landmark?: TokyoLandmark;
+  /** One-liner shown when a passer-by tries the door. */
+  line: string;
 }
+
+export type TokyoPropType =
+  | "vending"
+  | "portal"
+  | "telescope"
+  | "sakura"
+  | "pine"
+  | "lamp"
+  | "pole"
+  | "bench"
+  | "lantern"
+  | "bikes"
+  | "pagoda"
+  | "shrine";
 
 export interface TokyoProp {
   id: string;
   tx: number;
   ty: number;
-  type: "vending" | "portal";
-  label: string;
+  type: TokyoPropType;
 }
 
 export interface TokyoNpc {
@@ -117,8 +153,13 @@ export interface TokyoNpc {
   type: "shiba" | "cat" | "pedestrian";
   color: string;
   accentColor: string;
-  hasUmbrella?: boolean;
   heartTimer: number;
+  /** Speech bubble. */
+  say?: string;
+  sayTimer: number;
+  lines?: string[];
+  nextLine: number;
+  role?: "mochi" | "owner";
 }
 
 export interface TokyoCar {
@@ -129,7 +170,7 @@ export interface TokyoCar {
   maxSpeed: number;
   bodyColor: string;
   stripeColor: string;
-  isTaxi: boolean;
+  kind: "taxi" | "sedan" | "bus" | "truck";
 }
 
 export interface Particle {
@@ -152,24 +193,6 @@ export interface FloatingPop {
   maxLife: number;
 }
 
-export interface SakuraPetal {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  swayPhase: number;
-  size: number;
-  alpha: number;
-}
-
-export interface RainDrop {
-  x: number;
-  y: number;
-  speed: number;
-  len: number;
-  alpha: number;
-}
-
 export interface DialogPayload {
   title: string;
   badge: string;
@@ -177,14 +200,22 @@ export interface DialogPayload {
   accentColor: string;
   linkUrl?: string;
   linkLabel?: string;
-  icon?: BuildingIcon;
+  /** Set when the building can be explored. */
+  enterId?: BuildingIcon;
 }
 
 export interface HudState {
   scene: SceneId;
-  idolsFound: number;
-  idolsTotal: number;
+  relics: number;
+  relicsTotal: number;
+  /** Relics found on any run, saved between visits. */
+  relicsEver: number;
   nearbyInteractive: boolean;
+  runTime: number;
+  banner: string;
+  bannerSub: string;
+  best: number | null;
+  catHome: boolean;
 }
 
 export interface GameCallbacks {
