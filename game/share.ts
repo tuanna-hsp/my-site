@@ -9,7 +9,7 @@ export function renderPostcard(save: SaveData | null): HTMLCanvasElement {
   const font = (px: number) => `${px}px "Press Start 2P", "Courier New", monospace`;
   ctx.save();
   ctx.scale(2, 2);
-  const camX = 1490;
+  const camX = 946;
   ctx.translate(-camX, -64);
   drawScenery(ctx, { camX, viewW: 600, progress: 0.42, time: 12, trainX: 250 });
   drawBay(ctx, 12);

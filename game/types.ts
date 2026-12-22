@@ -1,4 +1,4 @@
-export type SceneId = "title" | "temple" | "wormhole" | "tokyo" | "interior";
+export type SceneId = "title" | "temple" | "wormhole" | "tokyo";
 
 export type Direction = "up" | "down" | "left" | "right";
 
@@ -71,32 +71,14 @@ export interface BoulderTrap {
   triggerTy: number;
 }
 
-export type BuildingIcon = "github" | "linkedin" | "x" | "gmail" | "ramen";
-
 export type BuildingStyle =
-  | BuildingIcon
-  | "office"
-  | "zakkyo"
-  | "mansion"
-  | "capsule"
+  | "denki"
+  | "tower"
+  | "arcade"
+  | "kissa"
   | "konbini"
-  | "machiya"
-  | "sento"
-  | "karaoke"
-  | "pachinko"
-  | "depato";
-
-/** The five buildings that carry Anh Tuan's links and story. */
-export interface TokyoLandmark {
-  title: string;
-  sign: string;
-  subtitle: string;
-  icon: BuildingIcon;
-  flavorText: string;
-  linkUrl?: string;
-  linkLabel?: string;
-  isEasterEgg?: boolean;
-}
+  | "zakkyo"
+  | "karaoke";
 
 export interface TokyoBuilding {
   id: string;
@@ -112,7 +94,8 @@ export interface TokyoBuilding {
   doorTy: number;
   neonColor: string;
   accentColor: string;
-  landmark?: TokyoLandmark;
+  /** Neon sign over the door, and the temple relic that switches it on. */
+  sign?: { text: string; relic: string };
   /** One-liner shown when a passer-by tries the door. */
   line: string;
 }
@@ -122,14 +105,10 @@ export type TokyoPropType =
   | "portal"
   | "telescope"
   | "sakura"
-  | "pine"
   | "lamp"
-  | "pole"
   | "bench"
-  | "lantern"
   | "bikes"
-  | "pagoda"
-  | "shrine";
+  | "pagoda";
 
 export interface TokyoProp {
   id: string;
@@ -193,17 +172,6 @@ export interface FloatingPop {
   maxLife: number;
 }
 
-export interface DialogPayload {
-  title: string;
-  badge: string;
-  text: string;
-  accentColor: string;
-  linkUrl?: string;
-  linkLabel?: string;
-  /** Set when the building can be explored. */
-  enterId?: BuildingIcon;
-}
-
 export interface HudState {
   scene: SceneId;
   relics: number;
@@ -220,5 +188,4 @@ export interface HudState {
 
 export interface GameCallbacks {
   onHudUpdate: (hud: HudState) => void;
-  onDialogOpen: (dialog: DialogPayload) => void;
 }

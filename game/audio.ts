@@ -425,12 +425,6 @@ export class RetroAudio {
     this.playSfxTone(320, 0.12, "triangle", 0.09, 0, 780);
   }
 
-  public playStairs(): void {
-    [392, 329.63, 261.63, 196].forEach((n, i) => {
-      this.playSfxTone(n, 0.12, "triangle", 0.08, i * 0.09);
-    });
-  }
-
   public playCrash(): void {
     this.playSfxTone(110, 0.4, "sawtooth", 0.12, 0, 34);
     this.playNoise(0.2, 0.2, 400, this.sfxGain);

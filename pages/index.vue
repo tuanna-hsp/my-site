@@ -23,7 +23,7 @@
       </p>
     </div>
 
-    <div v-else class="hud-minimal" :class="{ city: hud.scene === 'tokyo' }">
+    <div v-else class="hud-minimal">
       <span v-if="hud.scene === 'temple'" class="run-timer">{{ clock }}</span>
       <button
         class="icon-btn"
@@ -62,6 +62,7 @@
         SHARE
       </button>
       <button
+        v-if="hud.scene !== 'tokyo'"
         class="icon-btn accent-pink"
         type="button"
         title="Links"
@@ -70,6 +71,19 @@
         LINKS
       </button>
     </div>
+
+    <nav v-if="hud.scene === 'tokyo'" class="link-list" aria-label="Links">
+      <a
+        v-for="item in socialLinks"
+        :key="item.name"
+        :href="item.url"
+        target="_blank"
+        rel="noopener noreferrer"
+        :style="{ '--neon': item.color }"
+      >
+        {{ item.name }}
+      </a>
+    </nav>
 
     <transition name="banner">
       <div v-if="hud.banner" class="banner" aria-live="polite">
@@ -101,46 +115,6 @@
       >
         {{ hud.nearbyInteractive ? "E" : "DASH" }}
       </button>
-    </div>
-
-    <!-- Tokyo Building Dialog -->
-    <div v-if="activeDialog" class="modal-backdrop" @click.self="closeDialog">
-      <div
-        class="rpg-modal"
-        :style="{ borderColor: activeDialog.accentColor }"
-      >
-        <div class="modal-badge" :style="{ color: activeDialog.accentColor }">
-          {{ activeDialog.badge }}
-        </div>
-        <h2 class="modal-title">{{ activeDialog.title }}</h2>
-        <p class="modal-body">{{ activeDialog.text }}</p>
-        <div class="modal-actions">
-          <a
-            v-if="activeDialog.linkUrl"
-            :href="activeDialog.linkUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="icon-btn modal-cta"
-            :style="{
-              borderColor: activeDialog.accentColor,
-              color: activeDialog.accentColor,
-            }"
-          >
-            {{ activeDialog.linkLabel || "OPEN" }} ↗
-          </a>
-          <button
-            v-if="activeDialog.enterId"
-            type="button"
-            class="icon-btn modal-cta"
-            @click="stepInside"
-          >
-            STEP INSIDE
-          </button>
-          <button type="button" class="icon-btn" @click="closeDialog">
-            CLOSE
-          </button>
-        </div>
-      </div>
     </div>
 
     <!-- Quick Links Modal -->
@@ -209,7 +183,7 @@
 import Vue from "vue";
 import { PixelGameEngine } from "~/game/engine";
 import { renderPostcard } from "~/game/share";
-import { DialogPayload, HudState } from "~/game/types";
+import { HudState } from "~/game/types";
 
 const STICK_REACH = 44;
 
@@ -277,7 +251,6 @@ export default Vue.extend({
       knob: { x: 0, y: 0 },
       shareUrl: "",
       canShare: false,
-      activeDialog: null as DialogPayload | null,
       showQuickLinks: false,
       socialLinks: [
         {
@@ -325,10 +298,6 @@ export default Vue.extend({
       onHudUpdate: (hud: HudState) => {
         this.hud = hud;
       },
-      onDialogOpen: (dialog: DialogPayload) => {
-        this.activeDialog = dialog;
-        this.engine?.setPaused(true);
-      },
     });
 
     this.handleResize();
@@ -348,23 +317,13 @@ export default Vue.extend({
       this.engine.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
     },
     handleGlobalKey(e: KeyboardEvent) {
-      const open = this.activeDialog || this.showQuickLinks || this.shareUrl;
-      if (!open || e.repeat) return;
-      const key = e.key.toLowerCase();
-      if (key !== "escape" && !(key === "e" && this.activeDialog)) return;
-      // The engine listens too: keep this press from reopening the dialog
+      if (e.key !== "Escape" || !(this.showQuickLinks || this.shareUrl)) return;
       e.stopImmediatePropagation();
-      this.closeDialog();
       this.closeQuickLinks();
       this.closeShare();
     },
     startGame() {
       this.engine?.beginGame();
-    },
-    stepInside() {
-      const id = this.activeDialog?.enterId;
-      this.closeDialog();
-      if (id) this.engine?.enterInterior(id);
     },
     openShare() {
       if (!this.engine) return;
@@ -424,26 +383,19 @@ export default Vue.extend({
       this.muted = this.engine.audio.toggleMute();
     },
     warpToTokyo() {
-      this.closeDialog();
       this.closeQuickLinks();
       this.engine?.warpToTokyoNow();
     },
     replayTemple() {
-      this.closeDialog();
       this.closeQuickLinks();
       this.engine?.replayTempleNow();
     },
     openQuickLinks() {
-      this.activeDialog = null;
       this.showQuickLinks = true;
       this.engine?.setPaused(true);
     },
     closeQuickLinks() {
       this.showQuickLinks = false;
-      this.engine?.setPaused(false);
-    },
-    closeDialog() {
-      this.activeDialog = null;
       this.engine?.setPaused(false);
     },
   },
@@ -515,6 +467,34 @@ export default Vue.extend({
 .icon-btn.accent-pink {
   border-color: rgba(244, 114, 182, 0.65);
   color: #fbcfe8;
+}
+
+.link-list {
+  position: absolute;
+  top: 54px;
+  left: 12px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.link-list a {
+  padding: 9px 12px 9px 10px;
+  font-size: 11px;
+  line-height: 1;
+  color: #fff4e0;
+  text-decoration: none;
+  background: rgba(9, 6, 24, 0.7);
+  border-left: 4px solid var(--neon);
+}
+
+.link-list a:hover,
+.link-list a:focus-visible {
+  color: #120a24;
+  background: var(--neon);
+  outline: none;
 }
 
 .run-timer {
@@ -659,11 +639,6 @@ export default Vue.extend({
     margin-top: auto;
   }
 
-  .hud-minimal.city {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    max-width: calc(100vw - 210px);
-  }
 }
 
 .mobile-controls {
@@ -760,15 +735,6 @@ export default Vue.extend({
   line-height: 1.5;
   margin: 0 0 12px;
   color: #ffffff;
-}
-
-.modal-body {
-  font-family: "Courier New", monospace;
-  font-size: 14px;
-  line-height: 1.65;
-  color: #cbd5e1;
-  margin: 0 0 18px;
-  white-space: pre-line;
 }
 
 .modal-actions {

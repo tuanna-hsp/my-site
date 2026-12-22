@@ -21,6 +21,8 @@ export interface SceneryView {
   /** Left edge of the view in world pixels, and its width. */
   camX: number;
   viewW: number;
+  /** Extra sky to paint above the scene on tall screens. */
+  above?: number;
   /** 0..1 position of the camera along the shore. */
   progress: number;
   time: number;
@@ -207,12 +209,15 @@ export function drawScenery(ctx: CanvasRenderingContext2D, v: SceneryView): void
   const right = Math.ceil(camX + viewW);
 
   for (let x = left; x < right; x += 64) ctx.drawImage(L.sky, x, 0);
+  const above = Math.ceil(v.above || 0);
+  ctx.fillStyle = "#120c36";
+  if (above > 0) ctx.fillRect(left, -above, right - left, above);
 
   // First stars high above the afterglow
   for (let i = 0; i < 46; i++) {
     const sx = left + Math.floor(noise(i, 1) * viewW);
-    const sy = Math.floor(noise(i, 2) * 118);
-    ctx.globalAlpha = (1 - sy / 130) * (0.35 + 0.65 * Math.abs(Math.sin(time * 1.3 + i)));
+    const sy = Math.floor(noise(i, 2) * (118 + above)) - above;
+    ctx.globalAlpha = Math.min(1, 1 - sy / 130) * (0.35 + 0.65 * Math.abs(Math.sin(time * 1.3 + i)));
     ctx.fillStyle = i % 5 === 0 ? "#bfe9ff" : "#ffffff";
     ctx.fillRect(sx, sy, 2, 2);
   }
@@ -234,8 +239,10 @@ export function drawScenery(ctx: CanvasRenderingContext2D, v: SceneryView): void
   ctx.globalAlpha = 1;
 
   const cityX = Math.round(camX - camX * 0.35);
-  ctx.drawImage(L.city, cityX, HORIZON_Y - CITY_H);
-  if (cityX + CITY_W < right) ctx.drawImage(L.city, cityX + CITY_W, HORIZON_Y - CITY_H);
+  const skyline = skylineParts(cityX, left, right);
+  for (const [sx, w, x] of skyline) {
+    ctx.drawImage(L.city, sx, 0, w, CITY_H, x, HORIZON_Y - CITY_H, w, CITY_H);
+  }
   if (Math.sin(time * 3) > 0) {
     ctx.fillStyle = "#ff3355";
     ctx.fillRect(cityX + 472, HORIZON_Y - 178, 4, 4);
@@ -243,7 +250,18 @@ export function drawScenery(ctx: CanvasRenderingContext2D, v: SceneryView): void
   }
 
   drawShinkansen(ctx, v, left, right);
-  drawWater(ctx, L, v, left, right, fujiX, cityX);
+  drawWater(ctx, L, v, left, right, fujiX, skyline);
+}
+
+/** [source x, width, screen x] slices covering the view with a single pair of towers. */
+function skylineParts(cityX: number, left: number, right: number): Array<[number, number, number]> {
+  const parts: Array<[number, number, number]> = [[0, CITY_W, cityX]];
+  // Past either end, repeat the plain stretch between the two towers
+  const from = 580;
+  const w = 580;
+  for (let x = cityX + CITY_W; x < right; x += w) parts.push([from, w, x]);
+  for (let x = cityX - w; x > left - w; x -= w) parts.push([from, w, x]);
+  return parts;
 }
 
 function drawShinkansen(
@@ -287,7 +305,7 @@ function drawWater(
   left: number,
   right: number,
   fujiX: number,
-  cityX: number
+  skyline: Array<[number, number, number]>
 ): void {
   const h = SHORE_Y - HORIZON_Y;
   for (let x = left; x < right; x += 64) ctx.drawImage(L.water, x, HORIZON_Y);
@@ -298,7 +316,9 @@ function drawWater(
     ctx.globalAlpha = 0.62 * (1 - (y / h) * 0.55);
     ctx.drawImage(L.fuji, 0, FUJI_H - 10 - y * 2.2, FUJI_W, 8, fujiX + sway, HORIZON_Y + y, FUJI_W, 4);
     ctx.globalAlpha = 0.5 * (1 - y / h);
-    ctx.drawImage(L.city, 0, CITY_H - 8 - y * 1.9, CITY_W, 7, cityX - sway, HORIZON_Y + y, CITY_W, 4);
+    for (const [sx, w, x] of skyline) {
+      ctx.drawImage(L.city, sx, CITY_H - 8 - y * 1.9, w, 7, x - sway, HORIZON_Y + y, w, 4);
+    }
   }
   ctx.globalAlpha = 1;
 
@@ -318,7 +338,7 @@ function drawWater(
 
 /** Things anchored in the bay itself: the floating torii and lantern boats. */
 export function drawBay(ctx: CanvasRenderingContext2D, time: number): void {
-  const tx = 60 * 32;
+  const tx = 43 * 32;
   const base = SHORE_Y - 34;
   const gate = (flip: boolean) => {
     const Y = (y: number, hh: number) => (flip ? base + y : base - y - hh);
@@ -348,12 +368,12 @@ export function drawBay(ctx: CanvasRenderingContext2D, time: number): void {
 
   // Yakatabune pleasure boats strung with lanterns
   const boats: Array<[number, number, number]> = [
-    [500, 9, SHORE_Y - 46],
+    [900, 9, SHORE_Y - 46],
     [1500, -7, SHORE_Y - 62],
-    [2300, 8, SHORE_Y - 40],
+    [2150, 8, SHORE_Y - 40],
   ];
   for (const [start, speed, y0] of boats) {
-    const x = Math.round((((start + time * speed) % 2900) + 2900) % 2900) - 100;
+    const x = Math.round((((start + time * speed) % 2600) + 2600) % 2600) - 400;
     const y = y0 + Math.round(Math.sin(time * 1.5 + start));
     ctx.fillStyle = "#2a1630";
     ctx.fillRect(x, y, 74, 8);

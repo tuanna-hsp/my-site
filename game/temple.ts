@@ -1,6 +1,6 @@
 import { PixelGameEngine } from "./engine";
 import { TILE_SIZE } from "./maps";
-import { createRoom, ROOM_COUNT, TempleRoom } from "./temple-map";
+import { createMaze, TempleRoom } from "./temple-map";
 import {
   drawBoulder,
   drawGate,
@@ -27,7 +27,6 @@ const mid = (t: number) => t * TILE_SIZE + TILE_SIZE / 2;
 
 export class TempleScene {
   public room: TempleRoom;
-  public roomIndex = 0;
   public relics: string[] = [];
 
   private game: PixelGameEngine;
@@ -44,18 +43,13 @@ export class TempleScene {
 
   constructor(game: PixelGameEngine) {
     this.game = game;
-    this.room = createRoom(0);
+    this.room = createMaze();
   }
 
   public startRun(): void {
     this.relics = [];
-    this.enterRoom(0);
-  }
-
-  public enterRoom(index: number): void {
-    const room = createRoom(index);
+    const room = createMaze();
     this.room = room;
-    this.roomIndex = index;
     this.leaving = false;
     this.checkpoint = { x: mid(room.start.tx), y: mid(room.start.ty) };
     this.game.placePlayer(this.checkpoint.x, this.checkpoint.y, "down");
@@ -92,7 +86,7 @@ export class TempleScene {
         this.torchLight[i] = Math.max(this.torchLight[i], 0.95 - d / 4.6);
       });
     }
-    this.game.banner(`${index + 1}/${ROOM_COUNT} ${room.name}`, room.hint);
+    this.game.banner("The Lost Temple", "Find the runes. They open the wormhole.");
   }
 
   // ==================== QUERIES ====================
@@ -239,12 +233,7 @@ export class TempleScene {
 
     if (Math.hypot(p.x - mid(room.exit.tx), p.y - mid(room.exit.ty)) < 20) {
       this.leaving = true;
-      if (this.roomIndex + 1 < ROOM_COUNT) {
-        g.audio.playStairs();
-        g.fadeTo(() => this.enterRoom(this.roomIndex + 1));
-      } else {
-        g.finishRun();
-      }
+      g.finishRun();
     }
   }
 
@@ -252,7 +241,6 @@ export class TempleScene {
     const b = this.room.boulder;
     const g = this.game;
     const p = g.player;
-    if (!b) return;
 
     if (!b.active && b.warning <= 0 && b.leg === 0 && ptx === b.triggerTx && pty === b.triggerTy) {
       b.warning = 0.9;
@@ -308,13 +296,11 @@ export class TempleScene {
   private die(): void {
     this.game.killPlayer(() => {
       const b = this.room.boulder;
-      if (b) {
-        b.active = false;
-        b.warning = 0;
-        b.leg = 0;
-        b.x = b.route[0].x;
-        b.y = b.route[0].y;
-      }
+      b.active = false;
+      b.warning = 0;
+      b.leg = 0;
+      b.x = b.route[0].x;
+      b.y = b.route[0].y;
       this.game.placePlayer(this.checkpoint.x, this.checkpoint.y, "down");
       this.game.player.invulnTimer = 1.2;
     });
@@ -334,34 +320,20 @@ export class TempleScene {
     }
     for (const sw of room.switches) drawSwitchPlate(ctx, sw, time);
     for (const gate of room.gates) drawGate(ctx, gate);
-    if (this.roomIndex + 1 < ROOM_COUNT) this.drawStairs(ctx);
-    else drawWormhole(ctx, room.exit.tx, room.exit.ty, time, false);
+    drawWormhole(ctx, room.exit.tx, room.exit.ty, time, false);
     for (const idol of room.idols) drawIdol(ctx, idol, time);
     for (const t of room.torches) drawTorchSconce(ctx, t.tx, t.ty, time, t.phase);
-    if (room.boulder) {
-      if (room.boulder.warning > 0) {
-        ctx.fillStyle = "rgba(0,0,0,0.5)";
-        const r = 16 * (1 - room.boulder.warning / 0.9);
-        ctx.fillRect(room.boulder.x - r, room.boulder.y - r / 2, r * 2, r);
-      }
-      drawBoulder(ctx, room.boulder);
+    if (room.boulder.warning > 0) {
+      ctx.fillStyle = "rgba(0,0,0,0.5)";
+      const r = 16 * (1 - room.boulder.warning / 0.9);
+      ctx.fillRect(room.boulder.x - r, room.boulder.y - r / 2, r * 2, r);
     }
+    drawBoulder(ctx, room.boulder);
     g.drawTrail(ctx, false);
     if (!g.isDying()) drawPlayer(ctx, g.player, false, time);
 
     this.renderDarkness(ctx);
     this.renderGlow(ctx);
-  }
-
-  private drawStairs(ctx: CanvasRenderingContext2D): void {
-    const x = this.room.exit.tx * TILE_SIZE;
-    const y = this.room.exit.ty * TILE_SIZE;
-    ctx.fillStyle = "#0b0814";
-    ctx.fillRect(x + 2, y + 2, 28, 28);
-    for (let i = 0; i < 5; i++) {
-      ctx.fillStyle = ["#e0c49a", "#b0957a", "#806a62", "#564754", "#33293f"][i];
-      ctx.fillRect(x + 4, y + 24 - i * 5, 24, 3);
-    }
   }
 
   private renderDarkness(ctx: CanvasRenderingContext2D): void {
@@ -404,7 +376,7 @@ export class TempleScene {
       const x = (noise(i, 3) * w + Math.sin(time * 0.5 + i) * 26 + time * 3) % w;
       const y = noise(i, 4) * h + Math.cos(time * 0.7 + i * 2) * 18;
       ctx.globalAlpha = Math.max(0, Math.sin(time * 1.8 + i * 1.9)) * 0.8;
-      ctx.fillStyle = this.roomIndex === 2 ? "#ff9a5c" : "#d9ff8a";
+      ctx.fillStyle = "#d9ff8a";
       ctx.fillRect(Math.round(x), Math.round(y), 2, 2);
     }
     ctx.restore();

@@ -15,29 +15,21 @@ import {
 } from "./tokyo-map";
 import { drawBay, drawFireworks, drawScenery } from "./tokyo-scenery";
 import {
-  drawPrompt,
+  drawPrompt as drawPromptAt,
   drawTokyoBuildingLife,
   drawTokyoGround,
   drawTokyoLight,
   drawTokyoProp,
   drawTowerTops,
-  drawWires,
   propBase,
   View,
   visibleProps,
 } from "./tokyo-world";
-import { BuildingIcon, TokyoBuilding, TokyoCar, TokyoNpc, TokyoProp } from "./types";
+import { TokyoBuilding, TokyoCar, TokyoNpc, TokyoProp } from "./types";
 
 const REACH = 40;
 const SCOPE_TIME = 7;
-
-/** Each relic switches one landmark's sign back on. */
-const SIGN_RELIC: Partial<Record<BuildingIcon, string>> = {
-  github: "crystal",
-  linkedin: "sun",
-  x: "scarab",
-  gmail: "monkey",
-};
+const FUJI_SPOT = 860;
 
 export class TokyoScene {
   private game: PixelGameEngine;
@@ -75,8 +67,7 @@ export class TokyoScene {
   }
 
   public isLit = (b: TokyoBuilding): boolean => {
-    const relic = b.landmark && SIGN_RELIC[b.landmark.icon];
-    return !relic || this.game.save.relics.includes(relic);
+    return !b.sign || this.game.save.relics.includes(b.sign.relic);
   };
 
   /** Building under a tapped point, if any. */
@@ -115,19 +106,8 @@ export class TokyoScene {
   public knock(b: TokyoBuilding): void {
     const g = this.game;
     g.audio.playInteract();
-    if (!b.landmark) {
-      g.spawnPop(b.doorTx * TILE_SIZE + 16, b.doorTy * TILE_SIZE - 44, b.line, "#fff4e0");
-      return;
-    }
-    g.openDialog({
-      title: b.landmark.title,
-      badge: b.landmark.subtitle,
-      text: b.landmark.flavorText,
-      accentColor: b.neonColor,
-      linkUrl: b.landmark.linkUrl,
-      linkLabel: b.landmark.linkLabel,
-      enterId: b.landmark.icon,
-    });
+    const line = this.isLit(b) ? b.line : "Sign's out. Needs a relic";
+    g.spawnPop(b.doorTx * TILE_SIZE + 16, b.doorTy * TILE_SIZE - 50, line, "#fff4e0");
   }
 
   private talk(n: TokyoNpc): void {
@@ -153,7 +133,7 @@ export class TokyoScene {
           g.spawnBurst(cat.x, cat.y, "#fb7185", 30);
         }
         g.audio.playFanfare();
-      } else say(n, "My cat Mochi ran off... She loves quiet gardens. Red collar!");
+      } else say(n, "My cat Mochi ran off... She likes the pagoda. Red collar!");
       return;
     }
     if (n.type === "pedestrian") {
@@ -189,6 +169,7 @@ export class TokyoScene {
   private updateCars(dt: number): void {
     const { w } = this.size();
     const p = this.game.player;
+    const off = 100 + Math.max(0, (this.game.viewWidth() - w) / 2);
     for (const car of this.cars) {
       const ahead = (p.x - car.x) * car.dir;
       const playerInWay = Math.abs(p.y - car.y) < 34 && ahead > -20 && ahead < 125;
@@ -199,8 +180,8 @@ export class TokyoScene {
       const goal = playerInWay || queue ? 0 : car.maxSpeed;
       car.speed += (goal - car.speed) * Math.min(1, dt * 7);
       car.x += car.dir * car.speed * dt;
-      if (car.dir === 1 && car.x > w + 100) car.x = -100;
-      if (car.dir === -1 && car.x < -100) car.x = w + 100;
+      if (car.dir === 1 && car.x > w + off) car.x = -off;
+      if (car.dir === -1 && car.x < -off) car.x = w + off;
     }
   }
 
@@ -292,8 +273,6 @@ export class TokyoScene {
     }
     for (const n of this.npcs) {
       if (n.role === "mochi" && this.catFollowing) continue;
-      // Landmark doors win over passers-by standing in front of them
-      if (this.nearBuilding && this.nearBuilding.landmark) break;
       const d = dist(n.x, n.y);
       if (d < best) {
         best = d;
@@ -315,7 +294,7 @@ export class TokyoScene {
     }
 
     if (v.y < SHORE_Y) {
-      this.renderScenery(ctx, v.x, v.w);
+      this.renderScenery(ctx, v);
       drawBay(ctx, time);
     }
     drawTokyoGround(ctx, v, time);
@@ -323,28 +302,31 @@ export class TokyoScene {
 
     // Everyone and everything standing on the street, back to front
     const p = g.player;
+    const size = g.peopleScale;
     const actors: Array<{ y: number; draw: () => void }> = [
       {
         y: p.y + 12,
         draw: () => {
-          g.drawTrail(ctx, true);
-          drawPlayer(ctx, p, true, time);
+          grown(ctx, p.x, p.y + 12, size, () => {
+            g.drawTrail(ctx, true);
+            drawPlayer(ctx, p, true, time);
+          });
         },
       },
     ];
     for (const n of this.npcs) {
-      actors.push({ y: n.y + 12, draw: () => drawTokyoNpc(ctx, n, time) });
+      actors.push({ y: n.y + 12, draw: () => grown(ctx, n.x, n.y + 12, size, () => drawTokyoNpc(ctx, n, time)) });
     }
     for (const c of this.cars) {
       if (c.x > v.x - 100 && c.x < v.x + v.w + 100) {
-        actors.push({ y: c.y + 8, draw: () => drawTokyoCar(ctx, c) });
+        actors.push({ y: c.y + 8, draw: () => grown(ctx, c.x, c.y + 8, Math.min(size, 1.25), () => drawTokyoCar(ctx, c)) });
       }
     }
     for (const prop of visibleProps(v)) {
       const base = propBase(prop);
       // Foliage turns see-through while the player is behind it
       const hides =
-        (prop.type === "sakura" || prop.type === "pine") &&
+        prop.type === "sakura" &&
         p.y + 12 < base &&
         p.y > base - 74 &&
         Math.abs(prop.tx * TILE_SIZE + 16 - p.x) < 38;
@@ -361,26 +343,28 @@ export class TokyoScene {
     for (const a of actors) a.draw();
 
     drawTowerTops(ctx, v);
-    drawWires(ctx, v);
     drawTokyoLight(ctx, v, time, this.isLit);
     this.renderPetals(ctx, v);
     if (g.scene === "tokyo") this.renderPrompt(ctx);
     for (const n of this.npcs) {
       const inView = n.x > v.x && n.x < v.x + v.w && n.y > v.y && n.y < v.y + v.h + 20;
-      if (inView && n.sayTimer > 0 && n.say) drawBubble(ctx, n.x, n.y - 24, n.say, v);
+      if (inView && n.sayTimer > 0 && n.say) drawBubble(ctx, n.x, n.y + 12 - 36 * size, n.say, v, g.labelScale);
     }
   }
 
-  private renderScenery(ctx: CanvasRenderingContext2D, camX: number, viewW: number): void {
-    const range = Math.max(1, this.size().w - viewW);
+  private renderScenery(ctx: CanvasRenderingContext2D, v: View): void {
+    const { x: camX, w: viewW } = v;
+    const { w } = this.size();
+    let progress = Math.max(0, Math.min(1, camX / Math.max(1, w - viewW)));
+    // The title keeps its left side clear for the name
+    if (this.game.scene === "title") progress = viewW > 480 ? -0.04 : 0.5;
+    // With the whole bay in view, Fuji stands between the two towers
+    else if (viewW >= w) progress = (0.72 - (FUJI_SPOT - camX) / viewW) / 0.44;
     drawScenery(ctx, {
       camX,
       viewW,
-      // The title keeps its left side clear for the name
-      progress:
-        this.game.scene === "title"
-          ? viewW > 480 ? -0.04 : 0.5
-          : Math.max(0, Math.min(1, camX / range)),
+      above: -v.y,
+      progress,
       time: this.game.time,
       trainX: this.trainX,
     });
@@ -391,6 +375,13 @@ export class TokyoScene {
     // Two round lenses onto the bay, panning slowly across Fuji
     ctx.fillStyle = "#07040f";
     ctx.fillRect(v.x, v.y, v.w, v.h);
+    if (v.h > 900) {
+      // Zoomed out to the whole city: keep the lenses at close-up scale
+      grown(ctx, v.x, v.y, v.h / 450, () =>
+        this.renderScope(ctx, { x: v.x, y: v.y, w: (v.w * 450) / v.h, h: 450 })
+      );
+      return;
+    }
     const r = Math.min(v.w * 0.3, v.h * 0.42);
     const cx = v.x + v.w / 2;
     const cy = v.y + v.h / 2;
@@ -433,8 +424,24 @@ export class TokyoScene {
 
   private renderPrompt(ctx: CanvasRenderingContext2D): void {
     const time = this.game.time;
+    const p = this.game.player;
+    const size = this.game.peopleScale;
+    const drawPrompt = (_: CanvasRenderingContext2D, x: number, y: number, c: string, t: number) =>
+      grown(ctx, x, y + 14, this.game.labelScale, () => drawPromptAt(ctx, x, y, c, t));
+    if (size > 1 && !this.hasNearby()) {
+      // Seen from afar, a small arrow keeps the player easy to spot
+      const y = Math.round(p.y - 24 * size + Math.sin(time * 5) * 3);
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = "#1c1530";
+        ctx.fillRect(p.x - 18 + i * 4, y - 14 + i * 4, 36 - i * 8, 8);
+      }
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = "#fff4e0";
+        ctx.fillRect(p.x - 12 + i * 4, y - 11 + i * 4, 24 - i * 8, 4);
+      }
+    }
     if (this.nearNpc) {
-      if (this.nearNpc.sayTimer <= 0) drawPrompt(ctx, this.nearNpc.x, this.nearNpc.y - 34, "#ffffff", time);
+      if (this.nearNpc.sayTimer <= 0) drawPrompt(ctx, this.nearNpc.x, this.nearNpc.y + 12 - 46 * size, "#ffffff", time);
     } else if (this.nearBuilding) {
       const b = this.nearBuilding;
       drawPrompt(ctx, b.doorTx * TILE_SIZE + 16, b.doorTy * TILE_SIZE - 62, b.neonColor, time);
@@ -449,7 +456,40 @@ function say(n: TokyoNpc, text: string): void {
   n.sayTimer = 4;
 }
 
-export function drawBubble(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, v: View): void {
+/** Draw something enlarged about a fixed point, such as a walker's feet. */
+function grown(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, draw: () => void): void {
+  if (s === 1) {
+    draw();
+    return;
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.translate(-x, -y);
+  draw();
+  ctx.restore();
+}
+
+export function drawBubble(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  view: View,
+  scale = 1
+): void {
+  if (scale !== 1) {
+    // The same view, measured in the enlarged units
+    const v = {
+      x: x + (view.x - x) / scale,
+      y: y + (view.y - y) / scale,
+      w: view.w / scale,
+      h: view.h / scale,
+    };
+    grown(ctx, x, y, scale, () => drawBubble(ctx, x, y, text, v));
+    return;
+  }
+  const v = view;
   ctx.font = 'bold 10px "Courier New", monospace';
   const words = text.split(" ");
   const lines = [""];

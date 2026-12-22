@@ -1,5 +1,4 @@
 import { RetroAudio } from "./audio";
-import { InteriorScene } from "./interior";
 import { TILE_SIZE } from "./maps";
 import { findPath } from "./path";
 import { loadSave, SaveData, writeSave } from "./save";
@@ -8,10 +7,8 @@ import { TempleScene } from "./temple";
 import { RELIC_IDS } from "./temple-map";
 import { TokyoScene } from "./tokyo";
 import { TOKYO_SPAWN } from "./tokyo-map";
-import { drawMinimap, View } from "./tokyo-world";
+import { View } from "./tokyo-world";
 import {
-  BuildingIcon,
-  DialogPayload,
   Direction,
   FloatingPop,
   GameCallbacks,
@@ -38,13 +35,15 @@ export class PixelGameEngine {
   public save: SaveData;
   public scene: SceneId = "title";
   public time = 0;
+  /** Seen from afar, people and labels are drawn larger so they stay readable. */
+  public peopleScale = 1;
+  public labelScale = 1;
 
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private callbacks: GameCallbacks;
   private temple: TempleScene;
   private tokyo: TokyoScene;
-  private interior: InteriorScene;
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
@@ -54,6 +53,10 @@ export class PixelGameEngine {
   // Camera
   private dpr = 1;
   private zoom = 2;
+  private cssW = 1280;
+  private cssH = 720;
+  private pixelRatio = 1;
+  private whole = false; // the entire scene is on screen, camera fixed
   private camX = 0;
   private camY = 0;
   private focus: { x: number; y: number; time: number } | null = null;
@@ -85,7 +88,6 @@ export class PixelGameEngine {
   // Run + HUD
   private runTime = 0;
   private runResult: { time: number; record: boolean } | null = null;
-  private doorstep = { x: 0, y: 0 };
   private bannerText = "";
   private bannerSub = "";
   private bannerTime = 0;
@@ -117,7 +119,6 @@ export class PixelGameEngine {
     };
     this.temple = new TempleScene(this);
     this.tokyo = new TokyoScene(this);
-    this.interior = new InteriorScene(this);
     this.placePlayer(TOKYO_SPAWN.tx * TILE_SIZE + 16, TOKYO_SPAWN.ty * TILE_SIZE + 10, "up");
 
     const colors = ["#22d3ee", "#f472b6", "#fde047", "#ffffff", "#a855f7"];
@@ -164,14 +165,57 @@ export class PixelGameEngine {
   }
 
   public resize(width: number, height: number, dpr: number): void {
-    this.dpr = Math.max(1, Math.min(3, dpr || 1));
-    this.canvas.width = Math.max(320, Math.floor(width * this.dpr));
-    this.canvas.height = Math.max(240, Math.floor(height * this.dpr));
-    // Whole-number zoom keeps every art pixel the same size on screen
-    const portrait = this.canvas.height > this.canvas.width;
-    const fit = Math.min(this.canvas.width / (portrait ? 304 : 640), this.canvas.height / 368);
-    this.zoom = Math.max(1, Math.round(fit));
+    this.cssW = Math.max(320, width);
+    this.cssH = Math.max(240, height);
+    this.pixelRatio = Math.max(1, Math.min(3, dpr || 1));
     this.snapCamera();
+  }
+
+  /**
+   * Desktop screens show the whole maze, or the whole waterfront, at once.
+   * Phones and the title screen keep a close camera that follows along.
+   */
+  private layout(): void {
+    const { cssW, cssH, pixelRatio } = this;
+    this.whole =
+      cssW >= 900 &&
+      cssH >= 480 &&
+      cssW > cssH &&
+      (this.scene === "temple" || this.scene === "tokyo");
+
+    let width = Math.floor(cssW * pixelRatio);
+    let height = Math.floor(cssH * pixelRatio);
+    this.peopleScale = 1;
+    this.labelScale = 1;
+    if (this.whole) {
+      const world = this.worldSize();
+      const fit = Math.min(cssW / world.w, (cssH - this.hudMargin()) / world.h);
+      // Draw at a whole-number zoom, then let the browser scale the picture
+      // to fit. Rounding up stays sharp; huge canvases round down instead.
+      const exact = fit * pixelRatio;
+      let zoom = Math.max(1, Math.ceil(exact - 0.12));
+      if (zoom > 1 && ((cssW * cssH) / (fit * fit)) * zoom * zoom > 9e6) zoom--;
+      this.zoom = zoom;
+      width = Math.round((cssW / fit) * zoom);
+      height = Math.round((cssH / fit) * zoom);
+      if (this.scene === "tokyo") this.peopleScale = 1.25;
+      this.labelScale = Math.max(1, 1.35 / fit);
+    } else {
+      // Whole-number zoom keeps every art pixel the same size on screen
+      const fit = Math.min(width / (height > width ? 304 : 640), height / 368);
+      this.zoom = Math.max(1, Math.round(fit));
+    }
+    this.dpr = width / cssW;
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+      this.canvas.style.imageRendering = this.whole ? "auto" : "pixelated";
+    }
+  }
+
+  /** Space kept clear above the maze for the buttons, in CSS pixels. */
+  private hudMargin(): number {
+    return this.scene === "temple" ? 48 : 0;
   }
 
   public setPaused(paused: boolean): void {
@@ -199,7 +243,7 @@ export class PixelGameEngine {
 
   public replayTempleNow(): void {
     this.audio.unlock();
-    if (this.scene !== "tokyo" && this.scene !== "interior") return;
+    if (this.scene !== "tokyo") return;
     this.startWormhole("temple");
   }
 
@@ -211,24 +255,6 @@ export class PixelGameEngine {
     }
     this.runResult = { time: this.runTime, record };
     this.startWormhole("tokyo");
-  }
-
-  public enterInterior(id: BuildingIcon): void {
-    if (this.scene !== "tokyo") return;
-    this.doorstep = { x: this.player.x, y: this.player.y };
-    this.fadeTo(() => {
-      this.scene = "interior";
-      this.interior.enter(id);
-      this.snapCamera();
-    });
-  }
-
-  public leaveInterior(): void {
-    this.fadeTo(() => {
-      this.scene = "tokyo";
-      this.placePlayer(this.doorstep.x, this.doorstep.y, "down");
-      this.snapCamera();
-    });
   }
 
   private openTemple(): void {
@@ -275,7 +301,7 @@ export class PixelGameEngine {
       );
       this.runResult = null;
     } else {
-      this.banner("TOKYO BAY", "Follow the colored dots on the map");
+      this.banner("TOKYO BAY", "Enjoy the view");
     }
   }
 
@@ -296,10 +322,6 @@ export class PixelGameEngine {
     this.bannerTime = 4;
   }
 
-  public openDialog(dialog: DialogPayload): void {
-    this.callbacks.onDialogOpen(dialog);
-  }
-
   public freeze(seconds: number): void {
     this.freezeTime = seconds;
   }
@@ -310,7 +332,8 @@ export class PixelGameEngine {
   }
 
   public lookAt(x: number, y: number, seconds: number): void {
-    this.focus = { x, y, time: seconds };
+    // No need to hold the player while the camera travels if all is in view
+    this.focus = { x, y, time: this.whole ? 0.5 : seconds };
     this.player.path = [];
   }
 
@@ -399,7 +422,6 @@ export class PixelGameEngine {
     this.audio.unlock();
     if (this.paused || this.fadeDir !== 0) return;
     if (this.scene === "tokyo" && this.tokyo.hasNearby()) this.tokyo.interact();
-    else if (this.scene === "interior" && this.interior.hasNearby()) this.interior.interact();
     else this.dash();
   }
 
@@ -503,11 +525,6 @@ export class PixelGameEngine {
         this.tokyo.interact();
         return;
       }
-    } else if (this.scene === "interior" && this.interior.hasNearby()) {
-      if (Math.hypot(wx - p.x, wy - p.y) < 64) {
-        this.interior.interact();
-        return;
-      }
     }
     this.walkTo(tx, ty);
   }
@@ -587,7 +604,6 @@ export class PixelGameEngine {
       if (this.fadeDir <= 0) this.runTime += dt;
       this.temple.update(dt);
     } else if (this.scene === "tokyo") this.tokyo.update(dt);
-    else if (this.scene === "interior" && this.fadeDir <= 0) this.interior.update(dt);
     this.updateCamera(dt);
   }
 
@@ -710,7 +726,6 @@ export class PixelGameEngine {
 
   private isSolid(tx: number, ty: number): boolean {
     if (this.scene === "temple") return this.temple.isSolid(tx, ty);
-    if (this.scene === "interior") return this.interior.isSolid(tx, ty);
     return this.tokyo.isSolid(tx, ty);
   }
 
@@ -734,7 +749,6 @@ export class PixelGameEngine {
 
   private worldSize(): { w: number; h: number } {
     if (this.scene === "temple") return this.temple.size();
-    if (this.scene === "interior") return this.interior.size();
     return this.tokyo.size();
   }
 
@@ -742,6 +756,11 @@ export class PixelGameEngine {
     const { w, h } = this.worldSize();
     const vw = this.viewWidth();
     const vh = this.canvas.height / this.zoom;
+    if (this.whole) {
+      const top = (this.hudMargin() * this.dpr) / this.zoom;
+      // Tokyo stands on the bottom edge: a taller screen shows more sky
+      return { x: (w - vw) / 2, y: this.scene === "tokyo" ? h - vh : (h - vh - top) / 2 };
+    }
     const at = this.focus || this.player;
     let y = at.y;
     if (this.scene === "tokyo" || this.scene === "title") {
@@ -755,12 +774,17 @@ export class PixelGameEngine {
   }
 
   private snapCamera(): void {
+    this.layout();
     const goal = this.cameraGoal();
     this.camX = goal.x;
     this.camY = goal.y;
   }
 
   private updateCamera(dt: number): void {
+    if (this.whole) {
+      this.snapCamera();
+      return;
+    }
     const goal = this.cameraGoal();
     const t = 1 - Math.exp(-dt * (this.focus ? 5 : 7));
     this.camX += (goal.x - this.camX) * t;
@@ -770,9 +794,7 @@ export class PixelGameEngine {
   // ==================== RENDER ====================
 
   private emitHud(): void {
-    const nearby =
-      (this.scene === "tokyo" && this.tokyo.hasNearby()) ||
-      (this.scene === "interior" && this.interior.hasNearby());
+    const nearby = this.scene === "tokyo" && this.tokyo.hasNearby();
     const showBanner = this.bannerTime > 0;
     const hud = {
       scene: this.scene,
@@ -801,6 +823,7 @@ export class PixelGameEngine {
   }
 
   private render(): void {
+    this.layout();
     const ctx = this.ctx;
     const { width, height } = this.canvas;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -824,7 +847,6 @@ export class PixelGameEngine {
     const view: View = { x: ox / z, y: oy / z, w: width / z, h: height / z };
 
     if (this.scene === "temple") this.temple.render(ctx);
-    else if (this.scene === "interior") this.interior.render(ctx, view);
     else this.tokyo.render(ctx, view);
 
     if (this.isDying()) this.renderDeath(ctx);
@@ -838,11 +860,15 @@ export class PixelGameEngine {
     ctx.textBaseline = "alphabetic";
     for (const pop of this.pops) {
       ctx.globalAlpha = Math.min(1, (pop.life / pop.maxLife) * 2);
+      ctx.save();
+      ctx.translate(Math.round(pop.x), Math.round(pop.y));
+      ctx.scale(this.labelScale, this.labelScale);
       ctx.fillStyle = "#120a24";
       const half = ctx.measureText(pop.text).width / 2 + 5;
-      ctx.fillRect(Math.round(pop.x - half), Math.round(pop.y - 11), Math.round(half * 2), 15);
+      ctx.fillRect(Math.round(-half), -11, Math.round(half * 2), 15);
       ctx.fillStyle = pop.color;
-      ctx.fillText(pop.text, Math.round(pop.x), Math.round(pop.y));
+      ctx.fillText(pop.text, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
 
@@ -875,12 +901,9 @@ export class PixelGameEngine {
 
   private renderHud(ctx: CanvasRenderingContext2D): void {
     const s = this.dpr;
-    if (this.scene === "tokyo" && !this.tokyo.inScope()) {
-      drawMinimap(ctx, 14 * s, 14 * s, s, this.player.x, this.player.y, this.time, this.tokyo.isLit);
-    }
     if (this.scene !== "temple" && this.scene !== "tokyo") return;
     if (this.scene === "tokyo" && this.tokyo.inScope()) return;
-    const y = this.scene === "tokyo" ? 104 : 14;
+    const y = 14;
     ctx.fillStyle = "rgba(9,6,24,0.7)";
     ctx.fillRect(12 * s, (y - 2) * s, 104 * s, 26 * s);
     const have = this.scene === "tokyo" ? this.save.relics : this.temple.relics;
