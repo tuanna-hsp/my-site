@@ -117,6 +117,13 @@ export class RetroAudio {
     }
   }
 
+  /** Silence everything while the tab is in the background. */
+  public setSuspended(suspended: boolean): void {
+    if (!this.ctx || !this.unlocked) return;
+    if (suspended) this.ctx.suspend().catch(() => {});
+    else this.ctx.resume().catch(() => {});
+  }
+
   private ensureContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
     if (!this.ctx) {
@@ -412,5 +419,26 @@ export class RetroAudio {
   public playBark(): void {
     this.playSfxTone(520, 0.06, "square", 0.06, 0, 680);
     this.playSfxTone(600, 0.08, "square", 0.06, 0.09, 440);
+  }
+
+  public playDash(): void {
+    this.playSfxTone(320, 0.12, "triangle", 0.09, 0, 780);
+  }
+
+  public playCrash(): void {
+    this.playSfxTone(110, 0.4, "sawtooth", 0.12, 0, 34);
+    this.playNoise(0.2, 0.2, 400, this.sfxGain);
+  }
+
+  public playFanfare(): void {
+    [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5].forEach((n, i) => {
+      this.playSfxTone(n, 0.18, "square", 0.07, i * 0.11);
+    });
+  }
+
+  public playTalk(): void {
+    [0, 1, 2].forEach((i) => {
+      this.playSfxTone(420 + Math.random() * 160, 0.04, "square", 0.04, i * 0.06);
+    });
   }
 }

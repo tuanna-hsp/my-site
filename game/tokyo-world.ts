@@ -1,0 +1,381 @@
+import { TILE_SIZE } from "./maps";
+import { drawWormhole } from "./sprites";
+import { drawBuildingLife, facadeOf, paintBuilding } from "./tokyo-buildings";
+import {
+  PASSAGE,
+  ROAD_BOTTOM,
+  ROAD_TOP,
+  SHORE_Y,
+  TOKYO_BUILDINGS,
+  TOKYO_COLS,
+  TOKYO_PROPS,
+  TOKYO_ROWS,
+} from "./tokyo-map";
+import { makeCanvas, noise } from "./tokyo-scenery";
+import { TokyoBuilding, TokyoProp, TokyoPropType } from "./types";
+
+type Ctx = CanvasRenderingContext2D;
+
+export interface View {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const T = TILE_SIZE;
+const WORLD_W = TOKYO_COLS * T;
+const WORLD_H = TOKYO_ROWS * T;
+
+function box(ctx: Ctx, x: number, y: number, w: number, h: number, c: string): void {
+  ctx.fillStyle = c;
+  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+
+// ==================== BAKED GROUND + BUILDINGS ====================
+
+let baked: HTMLCanvasElement | null = null;
+
+function paintPaving(ctx: Ctx, x: number, y: number, w: number, h: number, a: string, b: string, line: string): void {
+  box(ctx, x, y, w, h, a);
+  for (let py = 0; py < h; py += 16) {
+    for (let px = 0; px < w; px += 32) {
+      const shift = (py / 16) % 2 ? 16 : 0;
+      if (noise(x + px + shift, y + py) > 0.6) box(ctx, x + px + shift, y + py, Math.min(32, w - px - shift), 16, b);
+      box(ctx, x + px + shift, y + py, 1, 16, line);
+    }
+    box(ctx, x, y + py, w, 1, line);
+  }
+}
+
+function paintGround(ctx: Ctx): void {
+  // Base pavement
+  paintPaving(ctx, 0, SHORE_Y, WORLD_W, WORLD_H - SHORE_Y, "#58476f", "#614e78", "#4b3c62");
+
+  // Promenade: pale stone boards warmed by the sunset
+  paintPaving(ctx, 0, SHORE_Y, WORLD_W, 3 * T, "#9a7288", "#a67b8d", "#84607c");
+  box(ctx, 0, SHORE_Y, WORLD_W, 5, "#d9a08f");
+  box(ctx, 0, SHORE_Y + 5, WORLD_W, 3, "#5d4168");
+
+  // Boulevard
+  const rt = ROAD_TOP * T;
+  const rh = (ROAD_BOTTOM - ROAD_TOP) * T;
+  box(ctx, 0, rt, WORLD_W, rh, "#2d2546");
+  for (let i = 0; i < 1500; i++) {
+    box(ctx, noise(i, 31) * WORLD_W, rt + noise(i, 32) * rh, 2, 2, i % 2 ? "#372d54" : "#251e3b");
+  }
+  box(ctx, 0, rt, WORLD_W, 4, "#8d7ba5");
+  box(ctx, 0, rt + 4, WORLD_W, 3, "#1c1630");
+  box(ctx, 0, rt + rh - 4, WORLD_W, 4, "#8d7ba5");
+  const [c, w] = PASSAGE;
+  const crossing = (x: number) => x > c * T - 34 && x < (c + w) * T + 10;
+  for (let x = 12; x < WORLD_W; x += 44) {
+    if (!crossing(x)) box(ctx, x, rt + rh / 2 - 2, 24, 4, "#f2b84b");
+  }
+  for (let y = rt + 10; y < rt + rh - 10; y += 18) box(ctx, c * T + 2, y, w * T - 4, 10, "#cfc5dd");
+  // Tactile paving along both kerbs
+  for (let x = 32; x < WORLD_W - 32; x += 14) {
+    box(ctx, x, rt - 9, 10, 4, "#d9a441");
+    box(ctx, x, rt + rh + 5, 10, 4, "#d9a441");
+  }
+
+  // Walkway between the promenade and the street
+  paintPaving(ctx, c * T, 15 * T, w * T, 8 * T, "#6d5578", "#775d82", "#5b4668");
+
+  // Hedge strip behind the promenade
+  for (let tx = 0; tx < TOKYO_COLS; tx++) {
+    if (tx >= c && tx < c + w) continue;
+    paintHedge(ctx, tx * T, 15 * T);
+  }
+
+  // City limits: dense hedges on the remaining edges
+  for (let ty = 12; ty < TOKYO_ROWS; ty++) {
+    if (ty >= ROAD_TOP && ty < ROAD_BOTTOM) continue;
+    for (const tx of [0, 1, TOKYO_COLS - 2, TOKYO_COLS - 1]) paintHedge(ctx, tx * T, ty * T);
+  }
+  for (let tx = 0; tx < TOKYO_COLS; tx++) paintHedge(ctx, tx * T, (TOKYO_ROWS - 1) * T);
+}
+
+function paintHedge(ctx: Ctx, x: number, y: number): void {
+  box(ctx, x, y, T, T, "#2c4a4f");
+  box(ctx, x, y, T, 5, "#5c8668");
+  for (let i = 0; i < 9; i++) {
+    const hx = x + Math.floor(noise(x + i, y) * 14) * 2;
+    const hy = y + 4 + Math.floor(noise(y + i, x) * 11) * 2;
+    box(ctx, hx, hy, 4, 3, i % 3 === 0 ? "#7da36f" : "#3d6358");
+  }
+  if (noise(x, y + 3) > 0.6) box(ctx, x + 10, y + 10, 4, 4, "#ffb3cf");
+  box(ctx, x, y + T - 4, T, 4, "#1d3340");
+}
+
+function bake(): HTMLCanvasElement {
+  if (baked) return baked;
+  const [c, ctx] = makeCanvas(WORLD_W, WORLD_H);
+  paintGround(ctx);
+  for (const b of TOKYO_BUILDINGS) {
+    // Ground behind squat buildings: service yards with greenery
+    for (let tx = b.tx; tx < b.tx + b.tw; tx++) paintHedge(ctx, tx * T, b.ty * T);
+  }
+  for (const b of TOKYO_BUILDINGS) paintBuilding(ctx, b);
+  baked = c;
+  return c;
+}
+
+function overlaps(v: View, x: number, y: number, w: number, h: number): boolean {
+  return x < v.x + v.w && x + w > v.x && y < v.y + v.h && y + h > v.y;
+}
+
+export function drawTokyoGround(ctx: Ctx, v: View, time: number): void {
+  const sx = Math.max(0, Math.floor(v.x));
+  const sy = Math.max(SHORE_Y, Math.floor(v.y));
+  const sw = Math.min(WORLD_W - sx, Math.ceil(v.w) + 2);
+  const sh = Math.min(WORLD_H - sy, Math.ceil(v.y + v.h) + 1 - sy);
+  if (sw > 0 && sh > 0) ctx.drawImage(bake(), sx, sy, sw, sh, sx, sy, sw, sh);
+  // A view wider than the city: carry the hedges and road on past its edges
+  for (let x = -T; x > v.x - T; x -= T) ctx.drawImage(bake(), 0, sy, T, sh, x, sy, T, sh);
+  for (let x = WORLD_W; x < v.x + v.w; x += T) {
+    ctx.drawImage(bake(), WORLD_W - T, sy, T, sh, x, sy, T, sh);
+  }
+
+  // Neon smeared across the rain-dark boulevard
+  for (const b of TOKYO_BUILDINGS) {
+    if (!overlaps(v, b.tx * T, ROAD_TOP * T, b.tw * T, 90)) continue;
+    const cx = (b.tx + b.tw / 2) * T;
+    const half = b.tw * T * 0.38;
+    for (let s = 0; s < 9; s++) {
+      const sway = Math.sin(time * 2.4 + s * 1.3 + b.tx) * 5;
+      const len = half * (1 - s * 0.07);
+      ctx.globalAlpha = 0.3 * (1 - s / 9);
+      box(ctx, cx - len + sway, ROAD_TOP * T + 10 + s * 8, len * 2, 3, s % 3 ? b.neonColor : b.accentColor);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+export function drawTokyoBuildingLife(
+  ctx: Ctx,
+  v: View,
+  time: number,
+  isLit: (b: TokyoBuilding) => boolean
+): void {
+  for (const b of TOKYO_BUILDINGS) {
+    const f = facadeOf(b);
+    if (overlaps(v, f.x - 20, f.top - 60, f.w + 40, f.base - f.top + 80)) {
+      drawBuildingLife(ctx, b, time, isLit(b));
+    }
+  }
+}
+
+/** Tower tops hang over the pavement behind them: redraw above the walkers. */
+export function drawTowerTops(ctx: Ctx, v: View): void {
+  for (const b of TOKYO_BUILDINGS) {
+    if (b.rise === 0) continue;
+    const x = b.tx * T + 2;
+    const y = b.ty * T - b.rise;
+    if (!overlaps(v, x, y, b.tw * T, b.rise)) continue;
+    ctx.drawImage(bake(), x, y, b.tw * T - 4, b.rise, x, y, b.tw * T - 4, b.rise);
+  }
+}
+
+// ==================== PROPS ====================
+
+const treeCache: HTMLCanvasElement[] = [];
+
+function tree(variant: number): HTMLCanvasElement {
+  const hit = treeCache[variant];
+  if (hit) return hit;
+  const [c, ctx] = makeCanvas(80, 84);
+  box(ctx, 36, 46, 8, 34, "#5a3040");
+  box(ctx, 36, 46, 3, 34, "#83495a");
+  box(ctx, 26, 44, 12, 4, "#5a3040");
+  box(ctx, 42, 40, 14, 4, "#5a3040");
+  const blobs = [[24, 34, 17], [54, 32, 18], [39, 22, 20], [40, 38, 18]];
+  const shades = ["#c2528a", "#ec86b0", "#ffb3cf", "#ffe0ec"];
+  shades.forEach((color, layer) => {
+    ctx.fillStyle = color;
+    for (const [bx, by, r] of blobs) {
+      const rr = r - layer * 4;
+      for (let y = -rr; y <= rr; y += 2) {
+        for (let x = -rr; x <= rr; x += 2) {
+          const edge = Math.hypot(x, y) + noise(x + bx + variant * 9, y + by) * 7;
+          const cut = layer === 0 ? 0 : noise(x * 3 + variant, y + by + layer) * 7;
+          if (edge + cut < rr) ctx.fillRect(bx + x - layer, by + y - layer * 2, 2, 2);
+        }
+      }
+    }
+  });
+  treeCache[variant] = c;
+  return c;
+}
+
+function drawPagoda(ctx: Ctx, p: TokyoProp): void {
+  const cx = (p.tx + 2.5) * T;
+  const base = (p.ty + 1) * T;
+  box(ctx, cx - 82, base - 10, 164, 10, "#8d7ba5");
+  box(ctx, cx - 82, base - 10, 164, 3, "#c4b4d6");
+  let y = base - 10;
+  for (let tier = 0; tier < 5; tier++) {
+    const half = 52 - tier * 7;
+    const wallH = 26 - tier * 2;
+    y -= wallH;
+    box(ctx, cx - half, y, half * 2, wallH, "#b8322f");
+    box(ctx, cx - half, y, 4, wallH, "#e8584a");
+    box(ctx, cx + half - 5, y, 5, wallH, "#7c1f2e");
+    for (let i = -1; i <= 1; i++) {
+      box(ctx, cx + i * half * 0.62 - 7, y + 8, 14, wallH - 10, "#ffd98a");
+      box(ctx, cx + i * half * 0.62 - 1, y + 8, 2, wallH - 10, "#7c1f2e");
+    }
+    // Sweeping eaves with upturned corners
+    const eave = half + 24;
+    for (let r = 0; r < 16; r += 2) {
+      const e = eave - r * 1.6;
+      box(ctx, cx - e, y - 2 - r + 6, e * 2, 2, r < 2 ? "#e8b46a" : r % 4 ? "#3a4468" : "#4d5a86");
+    }
+    box(ctx, cx - eave - 3, y - 2, 8, 5, "#e8b46a");
+    box(ctx, cx + eave - 5, y - 2, 8, 5, "#e8b46a");
+    y -= 10;
+  }
+  box(ctx, cx - 2, y - 40, 4, 40, "#e8b46a");
+  for (let i = 0; i < 5; i++) box(ctx, cx - 6 + i * 0.6, y - 12 - i * 6, 12 - i * 1.2, 2, "#ffe2a8");
+}
+
+export function drawPrompt(ctx: Ctx, x: number, y: number, color: string, time: number): void {
+  const by = y + Math.round(Math.sin(time * 6) * 2);
+  box(ctx, x - 12, by - 11, 24, 21, color);
+  box(ctx, x - 10, by - 9, 20, 17, "#0d0820");
+  box(ctx, x - 3, by + 10, 6, 3, color);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '10px "Press Start 2P", "Courier New", monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("E", x + 1, by);
+}
+
+const PROP_HEIGHT: Partial<Record<TokyoPropType, number>> = {
+  pagoda: 260,
+};
+
+export function visibleProps(v: View): TokyoProp[] {
+  return TOKYO_PROPS.filter((p) => {
+    const h = PROP_HEIGHT[p.type] || 90;
+    return overlaps(v, p.tx * T - 30, (p.ty + 1) * T - h, 230, h + 10);
+  });
+}
+
+/** Feet position, for depth sorting against the walkers. */
+export function propBase(p: TokyoProp): number {
+  return p.type === "portal" ? p.ty * T : (p.ty + 1) * T - 4;
+}
+
+export function drawTokyoProp(ctx: Ctx, p: TokyoProp, time: number): void {
+  const x = p.tx * T;
+  const y = p.ty * T;
+  switch (p.type) {
+    case "sakura": {
+      const sway = Math.round(Math.sin(time * 0.9 + p.tx));
+      box(ctx, x - 2, y + 25, 36, 6, "rgba(20,10,40,0.35)");
+      ctx.drawImage(tree(p.tx % 3), x - 24 + sway, y - 52);
+      break;
+    }
+    case "lamp":
+      box(ctx, x + 9, y + 26, 14, 5, "rgba(20,10,40,0.4)");
+      box(ctx, x + 14, y - 28, 4, 56, "#3b3154");
+      box(ctx, x + 14, y - 28, 1, 56, "#8d7ba5");
+      box(ctx, x + 8, y - 40, 16, 13, "#3b3154");
+      box(ctx, x + 10, y - 38, 12, 10, "#ffe7a8");
+      box(ctx, x + 7, y - 43, 18, 3, "#6c5d8a");
+      break;
+    case "vending": {
+      const red = p.tx % 2 === 0;
+      box(ctx, x + 2, y + 25, 30, 6, "rgba(20,10,40,0.4)");
+      box(ctx, x + 3, y - 14, 26, 42, red ? "#e11d48" : "#2563eb");
+      box(ctx, x + 3, y - 14, 3, 42, "rgba(255,255,255,0.35)");
+      box(ctx, x + 7, y - 10, 18, 22, "#eaf6ff");
+      ["#38bdf8", "#22c55e", "#facc15", "#f472b6"].forEach((c, i) => {
+        box(ctx, x + 8 + i * 4, y - 8, 3, 6, c);
+        box(ctx, x + 8 + i * 4, y + 1, 3, 6, c);
+      });
+      box(ctx, x + 8, y + 17, 16, 6, "#1c1530");
+      break;
+    }
+    case "telescope":
+      box(ctx, x + 10, y + 26, 14, 4, "rgba(20,10,40,0.4)");
+      box(ctx, x + 14, y + 6, 4, 22, "#5b5277");
+      box(ctx, x + 9, y + 26, 14, 3, "#5b5277");
+      box(ctx, x + 6, y - 6, 20, 12, "#4f8fb8");
+      box(ctx, x + 6, y - 6, 20, 3, "#a5dcff");
+      box(ctx, x + 9, y - 11, 5, 6, "#33607f");
+      box(ctx, x + 18, y - 11, 5, 6, "#33607f");
+      break;
+    case "bench":
+      box(ctx, x + 1, y + 26, 32, 4, "rgba(20,10,40,0.35)");
+      box(ctx, x, y + 14, 32, 5, "#b06a4f");
+      box(ctx, x, y + 14, 32, 2, "#e09a72");
+      box(ctx, x, y + 6, 32, 4, "#b06a4f");
+      box(ctx, x + 3, y + 19, 3, 8, "#3b3154");
+      box(ctx, x + 26, y + 19, 3, 8, "#3b3154");
+      break;
+    case "bikes":
+      for (let i = 0; i < 2; i++) {
+        const bx = x + 1 + i * 13;
+        ctx.strokeStyle = "#1c1530";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx + 1, y + 18, 7, 8);
+        ctx.strokeRect(bx + 11, y + 18, 7, 8);
+        box(ctx, bx + 5, y + 14, 10, 2, i ? "#22d3ee" : "#fb923c");
+        box(ctx, bx + 4, y + 10, 5, 2, "#1c1530");
+        box(ctx, bx + 13, y + 9, 2, 9, "#d8d2e6");
+      }
+      break;
+    case "portal":
+      drawWormhole(ctx, p.tx, p.ty, time, true);
+      break;
+    case "pagoda":
+      drawPagoda(ctx, p);
+      break;
+  }
+}
+
+// ==================== LIGHT ====================
+
+const halos: Record<string, HTMLCanvasElement> = {};
+
+export function halo(ctx: Ctx, x: number, y: number, r: number, color: string, alpha: number): void {
+  if (!halos[color]) {
+    const [c, hctx] = makeCanvas(64, 64);
+    const g = hctx.createRadialGradient(32, 32, 1, 32, 32, 32);
+    g.addColorStop(0, color);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    hctx.fillStyle = g;
+    hctx.fillRect(0, 0, 64, 64);
+    halos[color] = c;
+  }
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(halos[color], x - r, y - r, r * 2, r * 2);
+}
+
+export function drawTokyoLight(ctx: Ctx, v: View, time: number, isLit: (b: TokyoBuilding) => boolean): void {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.imageSmoothingEnabled = true;
+  for (const b of TOKYO_BUILDINGS) {
+    if (!overlaps(v, b.tx * T - 60, b.ty * T, b.tw * T + 120, b.th * T + 80)) continue;
+    const cx = (b.tx + b.tw / 2) * T;
+    const base = (b.ty + b.th) * T;
+    // Shopfront spill onto the pavement
+    halo(ctx, b.doorTx * T + 16, base + 2, 58, "#ffb866", 0.3);
+    if (b.sign && isLit(b)) {
+      halo(ctx, cx, b.ty * T + 60, b.tw * 22, b.neonColor, 0.24 + 0.04 * Math.sin(time * 3 + b.tx));
+    }
+  }
+  for (const p of visibleProps(v)) {
+    const x = p.tx * T + 16;
+    const y = p.ty * T;
+    if (p.type === "lamp") {
+      halo(ctx, x, y - 32, 62, "#ffcf7d", 0.4);
+      halo(ctx, x, y + 26, 44, "#ffb866", 0.24);
+    } else if (p.type === "vending") halo(ctx, x, y + 4, 46, "#a5dcff", 0.32);
+    else if (p.type === "portal") halo(ctx, x, y + 16, 80, "#e879f9", 0.35);
+  }
+  ctx.restore();
+}
