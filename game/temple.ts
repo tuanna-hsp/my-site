@@ -86,7 +86,6 @@ export class TempleScene {
         this.torchLight[i] = Math.max(this.torchLight[i], 0.95 - d / 4.6);
       });
     }
-    this.game.banner("The Lost Temple", "Find the runes. They open the wormhole.");
   }
 
   // ==================== QUERIES ====================
@@ -246,7 +245,7 @@ export class TempleScene {
       b.warning = 0.9;
       g.audio.playBoulderRumble();
       g.shake(0.9, 3);
-      g.spawnPop(p.x, p.y - 20, "RUN!", "#ffb347");
+      g.spawnPop(p.x, p.y - 20, "!", "#ffb347");
     }
     if (b.warning > 0) {
       b.warning -= dt;

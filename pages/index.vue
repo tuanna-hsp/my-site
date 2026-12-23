@@ -2,28 +2,7 @@
   <div class="game-shell">
     <canvas ref="gameCanvas" class="game-canvas" />
 
-    <!-- Title screen, over a live view of Tokyo Bay -->
-    <div v-if="hud.scene === 'title'" class="title-screen">
-      <h1 class="title-name">ANH TUAN</h1>
-      <p class="title-tag">Software engineer &amp; day dreamer</p>
-      <div class="title-actions">
-        <button type="button" class="title-btn primary" @click="startGame">
-          {{ isTouch ? "TAP TO START" : "PRESS ANY KEY" }}
-        </button>
-        <button type="button" class="title-btn" @click="openQuickLinks">
-          SKIP TO LINKS
-        </button>
-      </div>
-      <p class="title-help">
-        {{
-          isTouch
-            ? "Stick to move, button to dash and talk"
-            : "WASD to move / Shift to dash / E to talk"
-        }}
-      </p>
-    </div>
-
-    <div v-else class="hud-minimal">
+    <div class="hud-minimal">
       <span v-if="hud.scene === 'temple'" class="run-timer">{{ clock }}</span>
       <button
         class="icon-btn"
@@ -38,19 +17,10 @@
         v-if="hud.scene === 'temple'"
         class="icon-btn accent-cyan"
         type="button"
-        title="Skip to Tokyo"
+        title="Skip the maze"
         @click="warpToTokyo"
       >
-        TOKYO
-      </button>
-      <button
-        v-else-if="hud.scene === 'tokyo'"
-        class="icon-btn accent-gold"
-        type="button"
-        title="Return to the temple"
-        @click="replayTemple"
-      >
-        TEMPLE
+        SKIP
       </button>
       <button
         v-if="hud.scene === 'tokyo' && hud.best !== null"
@@ -73,6 +43,7 @@
     </div>
 
     <nav v-if="hud.scene === 'tokyo'" class="link-list" aria-label="Links">
+      <h1>ANH TUAN</h1>
       <a
         v-for="item in socialLinks"
         :key="item.name"
@@ -94,7 +65,7 @@
 
     <!-- Touch controls -->
     <div
-      v-if="hud.scene !== 'title' && hud.scene !== 'wormhole'"
+      v-if="hud.scene !== 'wormhole'"
       class="mobile-controls"
     >
       <div
@@ -235,7 +206,7 @@ export default Vue.extend({
       engine: null as PixelGameEngine | null,
       muted: false,
       hud: {
-        scene: "title",
+        scene: "wormhole",
         relics: 0,
         relicsTotal: 4,
         relicsEver: 0,
@@ -246,7 +217,6 @@ export default Vue.extend({
         best: null,
         catHome: false,
       } as HudState,
-      isTouch: false,
       stickOrigin: null as { id: number; x: number; y: number } | null,
       knob: { x: 0, y: 0 },
       shareUrl: "",
@@ -290,7 +260,6 @@ export default Vue.extend({
     },
   },
   mounted() {
-    this.isTouch = window.matchMedia("(pointer: coarse)").matches;
     const canvas = this.$refs.gameCanvas as HTMLCanvasElement | undefined;
     if (!canvas) return;
 
@@ -321,9 +290,6 @@ export default Vue.extend({
       e.stopImmediatePropagation();
       this.closeQuickLinks();
       this.closeShare();
-    },
-    startGame() {
-      this.engine?.beginGame();
     },
     openShare() {
       if (!this.engine) return;
@@ -385,10 +351,6 @@ export default Vue.extend({
     warpToTokyo() {
       this.closeQuickLinks();
       this.engine?.warpToTokyoNow();
-    },
-    replayTemple() {
-      this.closeQuickLinks();
-      this.engine?.replayTempleNow();
     },
     openQuickLinks() {
       this.showQuickLinks = true;
@@ -480,6 +442,15 @@ export default Vue.extend({
   gap: 4px;
 }
 
+.link-list h1 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: #fff4e0;
+  text-shadow: 2px 2px 0 #120a24;
+}
+
 .link-list a {
   padding: 9px 12px 9px 10px;
   font-size: 11px;
@@ -504,77 +475,9 @@ export default Vue.extend({
   text-shadow: 2px 2px 0 #120a24;
 }
 
-.title-screen {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: clamp(24px, 7vh, 80px) clamp(20px, 6vw, 96px);
-  color: #fff4e0;
-  text-shadow: 3px 3px 0 #1a0f33;
-  pointer-events: none;
-}
-
-.title-name {
-  font-size: clamp(30px, 5vw, 60px);
-  line-height: 1.1;
-  font-weight: 400;
-  margin: 0;
-}
-
-.title-tag {
-  font-size: clamp(9px, 1.3vw, 14px);
-  line-height: 1.8;
-  margin: 16px 0 26px;
-  color: #ffd9a8;
-}
-
-.title-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.title-btn {
-  pointer-events: auto;
-  font-family: inherit;
-  font-size: 12px;
-  min-height: 46px;
-  padding: 0 18px;
-  color: #fff4e0;
-  background: #2a1b48;
-  border: 0;
-  box-shadow: 0 4px 0 #120a24;
-  cursor: pointer;
-}
-
-.title-btn:hover {
-  background: #43265f;
-}
-
-.title-btn.primary {
-  color: #2a1030;
-  background: #ffc27d;
-}
-
-.title-btn.primary:hover {
-  background: #ffe0a8;
-}
-
-.title-btn:focus-visible,
 .icon-btn:focus-visible {
   outline: 3px solid #fff4e0;
   outline-offset: 2px;
-}
-
-.title-help {
-  margin: 18px 0 0;
-  padding: 6px 10px;
-  background: rgba(26, 15, 51, 0.72);
-  font-size: 9px;
-  line-height: 1.8;
 }
 
 .banner {
@@ -622,23 +525,6 @@ export default Vue.extend({
   display: block;
   width: 100%;
   margin-bottom: 16px;
-}
-
-@media (max-aspect-ratio: 3/4) {
-  .title-screen {
-    padding-bottom: 15vh;
-  }
-
-  .title-tag {
-    padding: 4px 10px;
-    margin-left: -10px;
-    background: rgba(26, 15, 51, 0.72);
-  }
-
-  .title-actions {
-    margin-top: auto;
-  }
-
 }
 
 .mobile-controls {

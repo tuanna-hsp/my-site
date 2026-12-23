@@ -193,13 +193,13 @@ const OWNER = 7;
 
 const CHATTER: string[][] = [
   ["Fuji-san is out tonight!", "You only see it this clear a few times a year."],
-  ["Try a telescope on the promenade.", "You can count the snow gullies."],
+  ["I come here for the snow gullies.", "You can count them, with the right eyes."],
   ["That kissa has the best coffee.", "Showa prices, too."],
   ["That glass tower catches the sunset.", "I think the elevator never stops."],
-  ["Signs go dark until relics come home.", "The temple still has a few, I hear."],
-  ["Hold Shift to dash.", "Taxis brake for you. Mostly."],
+  ["Some signs have been dark for ages.", "Something is missing, I think."],
+  ["Everyone here is in a rush.", "Taxis brake for you. Mostly."],
   ["Watch the trains cross the bay.", "Every one is on time."],
-  ["There is a strange torii down the promenade.", "It hums at night..."],
+  ["Do you hear that humming?", "Only at night..."],
 ];
 
 export function createTokyoNpcs(): TokyoNpc[] {

@@ -1,4 +1,4 @@
-export type SceneId = "title" | "temple" | "wormhole" | "tokyo";
+export type SceneId = "temple" | "wormhole" | "tokyo";
 
 export type Direction = "up" | "down" | "left" | "right";
 

@@ -106,7 +106,7 @@ export class TokyoScene {
   public knock(b: TokyoBuilding): void {
     const g = this.game;
     g.audio.playInteract();
-    const line = this.isLit(b) ? b.line : "Sign's out. Needs a relic";
+    const line = this.isLit(b) ? b.line : "The sign is dark...";
     g.spawnPop(b.doorTx * TILE_SIZE + 16, b.doorTy * TILE_SIZE - 50, line, "#fff4e0");
   }
 
@@ -133,7 +133,7 @@ export class TokyoScene {
           g.spawnBurst(cat.x, cat.y, "#fb7185", 30);
         }
         g.audio.playFanfare();
-      } else say(n, "My cat Mochi ran off... She likes the pagoda. Red collar!");
+      } else say(n, "My cat Mochi ran off... She has a red collar.");
       return;
     }
     if (n.type === "pedestrian") {
@@ -163,7 +163,7 @@ export class TokyoScene {
     this.scope = Math.max(0, this.scope - dt);
     this.updateCars(dt);
     for (const n of this.npcs) this.updateNpc(n, dt);
-    if (g.scene === "tokyo") this.findNearby();
+    this.findNearby();
   }
 
   private updateCars(dt: number): void {
@@ -345,7 +345,7 @@ export class TokyoScene {
     drawTowerTops(ctx, v);
     drawTokyoLight(ctx, v, time, this.isLit);
     this.renderPetals(ctx, v);
-    if (g.scene === "tokyo") this.renderPrompt(ctx);
+    this.renderPrompt(ctx);
     for (const n of this.npcs) {
       const inView = n.x > v.x && n.x < v.x + v.w && n.y > v.y && n.y < v.y + v.h + 20;
       if (inView && n.sayTimer > 0 && n.say) drawBubble(ctx, n.x, n.y + 12 - 36 * size, n.say, v, g.labelScale);
@@ -356,10 +356,8 @@ export class TokyoScene {
     const { x: camX, w: viewW } = v;
     const { w } = this.size();
     let progress = Math.max(0, Math.min(1, camX / Math.max(1, w - viewW)));
-    // The title keeps its left side clear for the name
-    if (this.game.scene === "title") progress = viewW > 480 ? -0.04 : 0.5;
     // With the whole bay in view, Fuji stands between the two towers
-    else if (viewW >= w) progress = (0.72 - (FUJI_SPOT - camX) / viewW) / 0.44;
+    if (viewW >= w) progress = (0.72 - (FUJI_SPOT - camX) / viewW) / 0.44;
     drawScenery(ctx, {
       camX,
       viewW,
