@@ -1,1 +1,0 @@
-__NUXT_JSONP__("manifest.js", {routes:["\u002Fwedding\u002Fphotos","\u002F","\u002Fblogs","\u002Fwedding\u002Fwishes","\u002Fwedding","\u002Fwedding\u002Fstory","\u002Fhello-world"]})
