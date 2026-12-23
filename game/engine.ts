@@ -33,7 +33,7 @@ export class PixelGameEngine {
   public audio = new RetroAudio();
   public player: PlayerState;
   public save: SaveData;
-  public scene: SceneId = "title";
+  public scene: SceneId = "temple";
   public time = 0;
   /** Seen from afar, people and labels are drawn larger so they stay readable. */
   public peopleScale = 1;
@@ -49,6 +49,7 @@ export class PixelGameEngine {
   private lastTimestamp = 0;
   private paused = false;
   private calm = false;
+  private touch = false;
 
   // Camera
   private dpr = 1;
@@ -87,6 +88,8 @@ export class PixelGameEngine {
 
   // Run + HUD
   private runTime = 0;
+  private runStarted = false; // the clock waits for the first step
+  private hintAlpha = 0;
   private runResult: { time: number; record: boolean } | null = null;
   private bannerText = "";
   private bannerSub = "";
@@ -103,6 +106,7 @@ export class PixelGameEngine {
     this.calm = Boolean(
       window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     );
+    this.touch = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
     this.player = {
       x: 0,
       y: 0,
@@ -119,7 +123,6 @@ export class PixelGameEngine {
     };
     this.temple = new TempleScene(this);
     this.tokyo = new TokyoScene(this);
-    this.placePlayer(TOKYO_SPAWN.tx * TILE_SIZE + 16, TOKYO_SPAWN.ty * TILE_SIZE + 10, "up");
 
     const colors = ["#22d3ee", "#f472b6", "#fde047", "#ffffff", "#a855f7"];
     for (let i = 0; i < 110; i++) {
@@ -148,7 +151,9 @@ export class PixelGameEngine {
     document.addEventListener("visibilitychange", this.handleVisibility);
     this.canvas.addEventListener("pointerdown", this.handlePointerDown);
     this.lastTimestamp = performance.now();
-    this.snapCamera();
+    // Newcomers wake up in the maze; Tokyo is theirs to find
+    if (this.save.seenTokyo) this.openTokyo();
+    else this.openTemple();
     this.emitHud();
     this.rafId = requestAnimationFrame(this.loop);
   }
@@ -173,7 +178,7 @@ export class PixelGameEngine {
 
   /**
    * Desktop screens show the whole maze, or the whole waterfront, at once.
-   * Phones and the title screen keep a close camera that follows along.
+   * Phones keep a close camera that follows along.
    */
   private layout(): void {
     const { cssW, cssH, pixelRatio } = this;
@@ -181,7 +186,7 @@ export class PixelGameEngine {
       cssW >= 900 &&
       cssH >= 480 &&
       cssW > cssH &&
-      (this.scene === "temple" || this.scene === "tokyo");
+      this.scene !== "wormhole";
 
     let width = Math.floor(cssW * pixelRatio);
     let height = Math.floor(cssH * pixelRatio);
@@ -225,17 +230,8 @@ export class PixelGameEngine {
 
   // ==================== SCENE FLOW ====================
 
-  /** Leave the title screen and drop into the temple. */
-  public beginGame(): void {
-    this.audio.unlock();
-    if (this.scene !== "title" || this.fadeDir !== 0) return;
-    this.audio.playInteract();
-    this.fadeTo(() => this.openTemple());
-  }
-
   public warpToTokyoNow(): void {
     this.audio.unlock();
-    if (this.scene === "title") this.scene = "temple";
     if (this.scene !== "temple" || this.fadeDir !== 0) return;
     this.runResult = null;
     this.startWormhole("tokyo");
@@ -260,8 +256,16 @@ export class PixelGameEngine {
   private openTemple(): void {
     this.scene = "temple";
     this.runTime = 0;
+    this.runStarted = false;
     this.audio.setScene("temple");
     this.temple.startRun();
+    this.snapCamera();
+  }
+
+  private openTokyo(): void {
+    this.scene = "tokyo";
+    this.placePlayer(TOKYO_SPAWN.tx * TILE_SIZE + 16, TOKYO_SPAWN.ty * TILE_SIZE + 16, "up");
+    this.audio.setScene("tokyo");
     this.snapCamera();
   }
 
@@ -284,13 +288,12 @@ export class PixelGameEngine {
       this.openTemple();
       return;
     }
-    this.scene = "tokyo";
-    this.placePlayer(TOKYO_SPAWN.tx * TILE_SIZE + 16, TOKYO_SPAWN.ty * TILE_SIZE + 16, "up");
-    this.snapCamera();
+    this.openTokyo();
+    this.save.seenTokyo = true;
+    writeSave(this.save);
     this.spawnBurst(this.player.x, this.player.y, "#22d3ee", 26);
     this.spawnBurst(this.player.x, this.player.y, "#f472b6", 22);
     this.audio.playTokyoArrive();
-    this.audio.setScene("tokyo");
     if (this.runResult) {
       const { time, record } = this.runResult;
       const m = Math.floor(time / 60);
@@ -300,8 +303,6 @@ export class PixelGameEngine {
         `${m}:${s < 10 ? "0" : ""}${s}  -  ${this.temple.relics.length}/${RELIC_IDS.length} relics`
       );
       this.runResult = null;
-    } else {
-      this.banner("TOKYO BAY", "Enjoy the view");
     }
   }
 
@@ -316,7 +317,7 @@ export class PixelGameEngine {
     this.trail = [];
   }
 
-  public banner(title: string, sub: string): void {
+  private banner(title: string, sub: string): void {
     this.bannerText = title;
     this.bannerSub = sub;
     this.bannerTime = 4;
@@ -475,10 +476,6 @@ export class PixelGameEngine {
     const onControl = Boolean(el && el.closest && el.closest("button, a"));
     const k = e.key.toLowerCase();
     if (onControl && (k === " " || k === "enter" || k === "tab")) return;
-    if (this.scene === "title") {
-      if (!["tab", "shift", "escape"].includes(k) && !e.repeat) this.beginGame();
-      return;
-    }
     if (MOVE_KEYS.includes(k) || k === " ") e.preventDefault();
     this.keys[k] = true;
     if (MOVE_KEYS.includes(k)) this.player.path = [];
@@ -494,10 +491,6 @@ export class PixelGameEngine {
 
   private handlePointerDown(e: PointerEvent): void {
     this.audio.unlock();
-    if (this.scene === "title") {
-      this.beginGame();
-      return;
-    }
     if (this.paused || this.scene === "wormhole") return;
     if (this.scene === "tokyo" && this.tokyo.inScope()) {
       this.tokyo.closeScope();
@@ -572,6 +565,8 @@ export class PixelGameEngine {
     this.bannerTime = Math.max(0, this.bannerTime - dt);
     this.updateFade(dt);
     this.updateEffects(dt);
+    const lost = this.scene === "temple" && !this.runStarted && !this.save.seenTokyo && !this.touch;
+    this.hintAlpha = Math.max(0, Math.min(1, this.hintAlpha + (lost ? dt : -dt * 3)));
 
     if (this.scene === "wormhole") {
       this.warpTimer += dt;
@@ -595,13 +590,10 @@ export class PixelGameEngine {
       if (this.deathTime <= 0 && this.onDeath) this.onDeath();
     }
 
-    if (this.scene === "title") {
-      this.tokyo.update(dt);
-      return;
-    }
     this.updatePlayer(dt);
     if (this.scene === "temple") {
-      if (this.fadeDir <= 0) this.runTime += dt;
+      if (this.player.moving) this.runStarted = true;
+      if (this.runStarted) this.runTime += dt;
       this.temple.update(dt);
     } else if (this.scene === "tokyo") this.tokyo.update(dt);
     this.updateCamera(dt);
@@ -763,7 +755,7 @@ export class PixelGameEngine {
     }
     const at = this.focus || this.player;
     let y = at.y;
-    if (this.scene === "tokyo" || this.scene === "title") {
+    if (this.scene === "tokyo") {
       // On the promenade the camera tilts up toward Fuji
       const k = Math.max(0, Math.min(1, (18 * TILE_SIZE - at.y) / (4 * TILE_SIZE)));
       y -= vh * 0.34 * k;
@@ -850,6 +842,7 @@ export class PixelGameEngine {
     else this.tokyo.render(ctx, view);
 
     if (this.isDying()) this.renderDeath(ctx);
+    if (this.hintAlpha > 0) this.renderKeysHint(ctx);
     for (const p of this.particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       ctx.fillStyle = p.color;
@@ -880,6 +873,30 @@ export class PixelGameEngine {
       ctx.fillRect(0, 0, width, height);
       ctx.globalAlpha = 1;
     }
+  }
+
+  /** The only instruction in the game: four arrow keys, until the first step. */
+  private renderKeysHint(ctx: CanvasRenderingContext2D): void {
+    const { x, y } = this.player;
+    ctx.globalAlpha = this.hintAlpha * (0.65 + 0.2 * Math.sin(this.time * 3));
+    const keys = [[0, -1], [-1, 0], [0, 0], [1, 0]];
+    keys.forEach(([kx, ky], i) => {
+      const cx = Math.round(x + kx * 18);
+      const cy = Math.round(y - 36 + ky * 18);
+      ctx.fillStyle = "#fff4e0";
+      ctx.fillRect(cx - 8, cy - 8, 16, 16);
+      ctx.fillStyle = "#1c1530";
+      ctx.fillRect(cx - 7, cy - 7, 14, 12);
+      ctx.fillStyle = "#fff4e0";
+      // A stepped triangle pointing up, left, down or right
+      for (let r = 0; r < 3; r++) {
+        const wide = 2 + r * 2;
+        if (i === 0) ctx.fillRect(cx - wide / 2, cy - 4 + r * 2, wide, 2);
+        else if (i === 2) ctx.fillRect(cx - wide / 2, cy + 1 - r * 2, wide, 2);
+        else ctx.fillRect(i === 1 ? cx - 3 + r * 2 : cx + 1 - r * 2, cy - 1 - wide / 2, 2, wide);
+      }
+    });
+    ctx.globalAlpha = 1;
   }
 
   private renderDeath(ctx: CanvasRenderingContext2D): void {
